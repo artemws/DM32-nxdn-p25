@@ -309,6 +309,8 @@ def prepare(tree, dstar=False):
 	# Optional, persistent Classic visual style; no factory assets or codec material.
 	run('git', 'apply', '--binary', PATCH_DIR / 'classic-ui.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'tools-visible-shortcuts.patch', cwd=tree)
+	# Settings > Talk > Dual watch speed: 100-150 ms per visit on one receiver (150 ms, the default, as before)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dual-watch-speed.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
