@@ -1,0 +1,395 @@
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 6adc55c..7cd702d 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -83,6 +83,12 @@ typedef enum { RADIO_VOX_OFF, RADIO_VOX_CHANNEL, RADIO_VOX_ALL } radio_vox_t;
+ #define RADIO_ZONE_SCAN_DWELL_MIN_MS	25u
+ #define RADIO_ZONE_SCAN_DWELL_MS	RADIO_ZONE_SCAN_DWELL_MIN_MS
+ #define RADIO_ZONE_SCAN_DWELL_MAX_MS	500u
++// Dual watch on one receiver visits each channel for at least this long (Settings > Talk > Dual watch speed). The time
++// counts from the retune, whose first 25 ms (the settle) are discarded; a DMR carrier sits on one 30 ms slot of each 60 ms
++// frame, so it takes three polls of 25 ms after the settle to be sure to see one: 100 ms is the shortest
++#define RADIO_DUAL_DWELL_MIN_MS		100u
++#define RADIO_DUAL_DWELL_MS		150u
++#define RADIO_DUAL_DWELL_MAX_MS		150u
+ 
+ typedef enum { RADIO_LED_NORMAL, RADIO_LED_SCAN_AMBER, RADIO_LED_OFF } radio_led_mode_t;
+ typedef enum { RADIO_PERMIT_DEFAULT, RADIO_PERMIT_CHIRP, RADIO_PERMIT_TRIPLE } radio_permit_style_t;
+@@ -105,6 +111,7 @@ typedef struct {
+ 	uint16_t scan_delay_ms;	// after the signal ends, move on after this long
+ 	uint16_t scan_dwell_ms;	// VFO / dual watch: listen time per stop with nothing heard
+ 	uint16_t zone_scan_dwell_ms;	// zone scan: its independent empty-channel dwell (25-500 ms)
++	uint16_t dual_dwell_ms;	// dual watch on one receiver: the shortest visit to a channel (100-150 ms)
+ 	bool scan_priority;	// zone scan: revisit the start channel between the others
+ 	bool scan_beep;		// a short beep when the scan stops on a signal
+ 	uint8_t led_mode;	// radio_led_mode_t
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index a0ae68c..6020cb8 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -220,6 +220,7 @@ void radio_settings_default(radio_settings_t *s)
+ 	s->scan_delay_ms = RADIO_SCAN_DELAY_MS;
+ 	s->scan_dwell_ms = RADIO_SCAN_DWELL_MS;
+ 	s->zone_scan_dwell_ms = RADIO_ZONE_SCAN_DWELL_MS;
++	s->dual_dwell_ms = RADIO_DUAL_DWELL_MS;
+ 	s->dual_delay_ms = RADIO_DUAL_DELAY_MS;
+ 	s->beep_level = 50;
+ 	s->key_beep = true;
+@@ -5267,8 +5268,8 @@ static void scan_config(const radio_sm_t *sm, uint8_t kind, scan_cfg_t *cfg)
+ 		cfg->resume = SCAN_RESUME_CARRIER;	// a signal holds dual watch; it doesn't end it
+ 	}
+ 	if (kind == SCAN_DUAL) {
+-		if (cfg->dwell_ms < RADIO_SCAN_DUAL_MIN_DWELL_MS)
+-			cfg->dwell_ms = RADIO_SCAN_DUAL_MIN_DWELL_MS;
++		if (cfg->dwell_ms < sm->set.dual_dwell_ms)
++			cfg->dwell_ms = sm->set.dual_dwell_ms;
+ 		cfg->delay_ms = sm->set.dual_delay_ms;
+ 	}
+ }
+@@ -8802,6 +8803,11 @@ static void clamp_settings(radio_settings_t *s)
+ 	} else if (s->zone_scan_dwell_ms > RADIO_ZONE_SCAN_DWELL_MAX_MS) {
+ 		s->zone_scan_dwell_ms = RADIO_ZONE_SCAN_DWELL_MAX_MS;
+ 	}
++	if (s->dual_dwell_ms < RADIO_DUAL_DWELL_MIN_MS) {
++		s->dual_dwell_ms = RADIO_DUAL_DWELL_MIN_MS;
++	} else if (s->dual_dwell_ms > RADIO_DUAL_DWELL_MAX_MS) {
++		s->dual_dwell_ms = RADIO_DUAL_DWELL_MAX_MS;
++	}
+ 	if (s->beep_level > 100) {
+ 		s->beep_level = 100;
+ 	}
+@@ -8884,6 +8890,10 @@ static void settings_to_radio(const settings_t *st, radio_settings_t *s)
+ 		s->zone_scan_dwell_ms = (uint16_t)st->zone_scan_dwell_25ms * 25u;
+ 		clamp_settings(s);
+ 	}
++	if (st->dual_dwell_25ms != 0) {	// 0: an older record, the default
++		s->dual_dwell_ms = (uint16_t)st->dual_dwell_25ms * 25u;
++		clamp_settings(s);
++	}
+ 	if (st->rs_dual_delay != 0) {
+ 		s->dual_delay_ms = (uint16_t)((st->rs_dual_delay - 1u) * 100u);
+ 		clamp_settings(s);
+@@ -8949,6 +8959,7 @@ static void radio_to_settings(const radio_settings_t *s, uint32_t now_ms)
+ 	st->rs_scan_delay_ms = s->scan_delay_ms;
+ 	st->rs_scan_dwell_ms = s->scan_dwell_ms;
+ 	st->zone_scan_dwell_25ms = (uint8_t)(s->zone_scan_dwell_ms / 25u);
++	st->dual_dwell_25ms = (uint8_t)(s->dual_dwell_ms / 25u);
+ 	st->rs_beep_level = s->beep_level;
+ 	st->rs_led_mode = s->led_mode;
+ 	st->rs_scan_lo_hz = s->scan_lo_hz;
+@@ -9004,6 +9015,11 @@ static void use_settings(radio_sm_t *sm, const radio_settings_t *s, uint32_t now
+ 		sm->scan.cfg.dwell_ms = sm->set.zone_scan_dwell_ms < sm->scan.cfg.settle_ms ? sm->scan.cfg.settle_ms :
+ 					       sm->set.zone_scan_dwell_ms;
+ 	}
++	if (sm->scan.kind == SCAN_DUAL) {
++		// Dual watch speed takes effect on this visit too: the longer of it and the VFO scan's dwell, as at the start
++		uint16_t dwell = sm->set.dual_dwell_ms > sm->set.scan_dwell_ms ? sm->set.dual_dwell_ms : sm->set.scan_dwell_ms;
++		sm->scan.cfg.dwell_ms = dwell < sm->scan.cfg.settle_ms ? sm->scan.cfg.settle_ms : dwell;
++	}
+ #endif
+ #if CONFIG_DMR_ROAMING
+ 	roam_cfg_t rc;
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index e70a166..d31084a 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -98,7 +98,7 @@
+ #define RADIO_SCAN_ZONE_SETTLE_MS 25	// zone scan: one poll to discard the last stop's readings
+ #define RADIO_SCAN_DMR_DWELL_MS (2 * RADIO_POLL_MS)	// an empty DMR stop with three well-spaced RF samples
+ #define RADIO_SCAN_DMR_FALLBACK_MS (3 * RADIO_POLL_MS)	// use the third regular poll if sampling was inconclusive
+-#define RADIO_SCAN_DUAL_MIN_DWELL_MS 150	// dual watch takes several status samples on each channel
++#define RADIO_SCAN_DUAL_MIN_DWELL_MS RADIO_DUAL_DWELL_MS	// dual watch takes several status samples on each channel (the default; settable down to RADIO_DUAL_DWELL_MIN_MS)
+ #define RADIO_SCAN_FM_PROBE_MS	350	// FM: a carrier without the RX tone yet (CTCSS detection takes 100-250 ms)
+ #define RADIO_SCAN_DMR_PROBE_MS	450	// DMR: an unsynchronized carrier. The initial dwell and this probe cover
+ 					// lock and a superframe with poll margin. Once sync is heard,
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index a8281c0..2461785 100644
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -273,7 +273,10 @@ typedef struct {
+ 	uint8_t satellite_index;	// saved TLE selection; was reserved_fm_roger
+ 	uint8_t rs_fm_mdc_when;	// default FM MDC-1200 PTT timing, zero when off
+ 	uint8_t dstar_dprs;	// opt-in position on D-STAR PTT
+-	uint8_t reserved_fm_mdc[2];
++	// Dual watch's shortest visit to a channel, in 25 ms units (4-6: 100-150 ms; docs/spec/radio-features.md 2.1).
++	// 0 (an older record) = the 150 ms default. Was reserved_fm_mdc[0]
++	uint8_t dual_dwell_25ms;
++	uint8_t reserved_fm_mdc[1];
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index d0a5d8a..2fdb5d4 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8592,6 +8592,10 @@ static const tr_id_t n_bcast_step[] = { TRX(VALUE_200_KHZ, "200 kHz"), TRX(VALUE
+ #endif
+ #if CONFIG_DUAL_WATCH
+ static const int16_t v_dual_wait[] = { 500, 1000, 1500, 2000, 3000, 5000 };	// ms
++// The shortest visit to a channel: 100 ms keeps three polls after the retune, enough to see a DMR slot
++static const int16_t v_dual_dwell[] = { 100, 125, 150 };
++static const tr_id_t n_dual_dwell[] = { TRX(DUAL_DWELL_VALUE_100_MS, "100 ms (fast)"), TRX(DUAL_DWELL_VALUE_125_MS, "125 ms"),
++	TRX(DUAL_DWELL_VALUE_150_MS, "150 ms (default)") };
+ static const tr_id_t n_dual_wait[] = { TRX(VALUE_0_5_S, "0.5 s"), TRX(VALUE_1_S, "1 s"), TRX(VALUE_1_5_S, "1.5 s"),
+ 	TRX(VALUE_2_S, "2 s"), TRX(VALUE_3_S, "3 s"), TRX(VALUE_5_S, "5 s") };
+ #endif
+@@ -8777,6 +8781,8 @@ static const set_item_t s_talk[] = {
+ 	TOGGLE(TRN(SET_LABEL_DUAL_TALK_BACK, "Dual watch talk back"), "reply other channel A B", UI_SET_DUAL_TALK_BACK),
+ 	LIST(TRN(SET_LABEL_DUAL_DELAY, "Dual watch delay"), "resume wait reply A B", UI_SET_DUAL_DELAY_MS, v_dual_wait,
+ 		n_dual_wait),
++	LIST(TRX(SET_LABEL_DUAL_SPEED, "Dual watch speed"), "visit dwell scan fast channel A B time", UI_SET_DUAL_DWELL_MS,
++		v_dual_dwell, n_dual_dwell),
+ #endif
+ #if CONFIG_SFR
+ 	LIST(TRN(SET_LABEL_SFR_RECEIVE, "SFR receive"), "single frequency repeater both copies dual-path rx",
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 9586244..0ab99fb 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -500,6 +500,8 @@ typedef enum {
+ 	UI_SET_SCAN_CHANNEL_NUMBER,
+ 	UI_SET_FM_MDC_WHEN, UI_SET_DSTAR_DPRS,
+ 	UI_SET_VOX_LEVEL, UI_SET_VOX_TAIL_MS,
++	// Dual watch on one receiver: the shortest visit to a channel, ms (Settings > Talk; radio_settings_t.dual_dwell_ms)
++	UI_SET_DUAL_DWELL_MS,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+diff --git a/core/ui/ui_svc_radio.c b/core/ui/ui_svc_radio.c
+index 5e097db..53b707c 100644
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -754,6 +754,9 @@ void ui_svc_apply(uint8_t id, int32_t value)
+ 	case UI_SET_DUAL_DELAY_MS:	// the radio core clamps
+ 		rs.dual_delay_ms = v16;
+ 		break;
++	case UI_SET_DUAL_DWELL_MS:	// the radio core clamps to 100-150 ms
++		rs.dual_dwell_ms = v16;
++		break;
+ #endif
+ 	case UI_SET_BACKLIGHT_S:		// dims after this, goes off after four times as long (0 = always on; < 0: dims
+ 		if (value < 0) {		// after -value, never goes off)
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index bbc71f2..9ce7aa9 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -230,6 +230,9 @@ int32_t ui_svc_setting_get(uint8_t id)
+ 	case UI_SET_DUAL_DELAY_MS:
+ 		radio_get_settings(&rs);
+ 		return rs.dual_delay_ms;
++	case UI_SET_DUAL_DWELL_MS:
++		radio_get_settings(&rs);
++		return rs.dual_dwell_ms;
+ #endif
+ #if CONFIG_BCAST_FM
+ 	case UI_SET_BCAST_STEP:
+@@ -520,6 +523,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ #endif
+ #if CONFIG_DUAL_WATCH
+ 	case UI_SET_DUAL_DELAY_MS:
++	case UI_SET_DUAL_DWELL_MS:
+ #endif
+ #if CONFIG_BCAST_FM
+ 	case UI_SET_BCAST_STEP:
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index da38169..d4c6e75 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -31,7 +31,7 @@ quick changes therefore never reads back a value from before its own last change
+ | `scan_resume` | carrier | time (move on after `scan_hold_s` on a signal, or when it ends), carrier (move on `scan_delay_ms` after it ends), stop (the scan ends on the first signal) |
+ | `scan_hold_s` | 5 | time mode's hold |
+ | `scan_delay_ms` | 2000 | wait after a signal ends before moving on (a pause between overs) |
+-| `scan_dwell_ms` | 25 | VFO listen time per empty stop, with a 150 ms minimum for dual watch |
++| `scan_dwell_ms` | 25 | VFO listen time per empty stop; dual watch keeps at least `dual_dwell_ms` (100-150 ms, default 150; Settings > Talk > Dual watch speed) |
+ | `zone_scan_dwell_ms` | 25 | zone scan: independent empty-channel dwell, 25-500 ms in 25 ms steps; DMR minimum 50 ms |
+ | `scan_priority` | off | zone scan: the start channel again after every 2 others |
+ | `scan_beep` | off | a short beep when the scan stops on a signal |
+@@ -83,7 +83,8 @@ The choice is saved and applies during a zone scan. VFO and dual watch use `scan
+ The new delay applies to a running scan. Dual watch uses its independent delay.
+ FM, P25, NXDN and YSF stops can use 25 ms. DMR zone and VFO stops can advance at 50 ms. An extra RF reading on
+ the modem tick helps distinguish an empty channel from the gap between simplex bursts. The scan uses its
+-75 ms visit if the early reading or poll timing leaves the result uncertain. Dual watch uses at least 150 ms.
++75 ms visit if the early reading or poll timing leaves the result uncertain. Dual watch uses at least its own visit
++(2.1; 150 ms unless Settings > Talk > Dual watch speed shortens it).
+ A signal is "active" when FM squelch opens (with the RX tone if the channel needs one) or DMR plays a call
+ (`dmr.state` rx). A carrier that isn't active yet earns a probe: one poll for FM without a tone, 350 ms for
+ FM with a tone (CTCSS detection takes 100 to 250 ms) and 450 ms for unsynchronized DMR. DMR modem lock takes 90 ms and
+@@ -122,7 +123,13 @@ only when there is another channel to go to; it does not run in hotspot mode or
+ ### 2.1 Dual watch
+ 
+ On a radio with one receiver, dual watch alternates it between two channels with the scan's timing (a pseudo dual
+-watch), but keeps at least 150 ms per receiver visit when the scan dwell is faster. A radio with a second receiver
++watch), but keeps at least the visit of Settings > Talk > **Dual watch speed** per receiver visit when the scan dwell
++is faster. The choices are 100, 125 and 150 ms; 150 ms, the default, is what an older record reads. The visit counts
++from the retune, whose first 25 ms (the settle) are discarded, and the radio polls every 25 ms: a DMR carrier sits on
++one 30 ms slot of each 60 ms frame, so three polls after the settle (100 ms) are the fewest that always see one, and
++dual watch has no shortcut for DMR as the zone scan does (2). Below 100 ms the setting is clamped. A new choice applies
++at once to a dual watch that is running. Channels of every mode can be mixed; a shorter visit trades some chance of
++missing a short transmission for a faster cycle (two visits of 100 ms instead of 150 ms). A radio with a second receiver
+ (2.2) hears both at once. `radio_req_dual(ref, sel)` names the two, A and B: each a
+ channel (zone index and position, any zone) or a VFO with its own settings. `ref[sel]` is the selected channel.
+ `NULL` stops the watch on the selected channel. The view shows `scan=dual`, and the tuned channel as usual: its
+diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
+index 7a41866..bb78833 100644
+--- a/docs/spec/settings-store.md
++++ b/docs/spec/settings-store.md
+@@ -156,6 +156,7 @@ callsign. The own DMR ID is always the codeplug's.
+ | dual watch | `ui_flags` bit 7 (0x80) is talk back (Settings > Talk > Dual watch talk back; off = the bit clear, as in a record from before). Page 1: `dual_b`, the last B: 0 none, 1..1024 a codeplug channel number, 1025 the first VFO, 1026 the second. The UI looks the channel number up again at power-on, in A's zone first, then in the first zone that holds it; if it is gone, the picker opens ([dual-watch.md](../ux/dual-watch.md) 5). `dual_state` bit 0 (`SETTINGS_DUAL_ON`) says the watch was on: the UI starts it again at power-on, with `dual_b` as the channel that wasn't selected and bit 1 (`SETTINGS_DUAL_B_SEL`) set when B was the selected one |
+ | second VFO | Page 1: `vfo_index` (the VFO in use at power off, 0 or 1) and `vfo2_rx_hz` (0 = never set), `vfo2_tx_hz`, `vfo2_talk` (the DMR talk target: ID in bits 0-23, bit 31 private call), tone values and types, `vfo2_mode`, `vfo2_bw`, `vfo2_power` (`SETTINGS_UNSET8` = default), `vfo2_cc`, `vfo2_ts`: the first VFO's fields, unpacked. Dual watch gives each channel its own VFO ([radio-features.md](radio-features.md) 2.1). A record without page 1 reads as the first VFO in use and no second VFO frequency |
+ | dual watch wait | Page 1: `rs_dual_delay`, `radio_settings_t.dual_delay_ms` as n - 1 steps of 100 ms (1 = no wait, 11 = 1 s); 0 (never set, or no page 1) = the default, 1 s. Settings > Talk > Dual watch delay |
++| dual watch speed | Page 1: `dual_dwell_25ms`, the first of the reserved bytes that followed `fm_mdc` (was `reserved_fm_mdc[0]`), stores `radio_settings_t.dual_dwell_ms` in 25 ms units (4 = 100 ms through 6 = 150 ms; a stored value outside that is clamped). Zero in an older record selects the 150 ms default. Settings > Talk > Dual watch speed; see [radio-features.md](radio-features.md) 2.1 |
+ | zone scan speed | Page 1: `zone_scan_dwell_25ms`, the last byte reserved after `classic_style` (was `reserved_vfo`), stores `radio_settings_t.zone_scan_dwell_ms` in 25 ms units (1 = 25 ms through 20 = 500 ms). Zero in an older record selects the 25 ms default. Tools > Zone scan speed changes and saves it independently of `rs_scan_dwell_ms`; see [radio-features.md](radio-features.md) 2 |
+ | broadcast step | Page 1: `rs_bcast_step`, `radio_settings_t.bcast_step` + 1 (1 = 200 kHz on the odd tenths, 2 = 100 kHz); 0 (never set, or no page 1) = the default, 200 kHz. Settings > Talk & listen > FM broadcast step ([airband-and-broadcast.md](airband-and-broadcast.md) 4.4) |
+ | zone journal | Page 1, appended for the zone editor: `zone_jrn_kind` (0 none, 1 add, 2 delete), `zone_jrn_index` (the index added at or deleted from), `zone_jrn_count` (the stored zone count before it, 0 with only the built-in zone). Written before a zone write that moves zone indexes and cleared in the record that moves `zone_index` and `roam_zones` to match; set at power on, the change is finished from the zone list (`zone_edit_settle`, [ui.md](ui.md) 2.2). 0 (no page 1, an older record) = none |
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 0cbbf69..0f45ebb 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -3382,6 +3382,34 @@ static void test_persist(void)
+ 	CHECK(cur.zone_scan_dwell_25ms == 4);
+ 	boot();
+ 	CHECK(sm.set.zone_scan_dwell_ms == 100 && sm.set.scan_dwell_ms == RADIO_SCAN_DWELL_MS);
++	// Dual watch speed: kept in 25 ms units in its own byte, apart from both other dwells; an older record (0) reads
++	// the 150 ms default, and a stored value outside 100-150 ms is clamped
++	rs = sm.set;
++	rs.dual_dwell_ms = 100;
++	radio_sm_set_settings(&sm, &rs, now);
++	settings_read(&cur);
++	CHECK(cur.dual_dwell_25ms == 4);
++	boot();
++	CHECK(sm.set.dual_dwell_ms == 100 && sm.set.zone_scan_dwell_ms == 100 && sm.set.scan_dwell_ms == RADIO_SCAN_DWELL_MS);
++	st = settings_begin();
++	st->dual_dwell_25ms = 0;
++	settings_end(now);
++	boot();
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MS);
++	st = settings_begin();
++	st->dual_dwell_25ms = 2;	// 50 ms: below what a DMR slot needs
++	settings_end(now);
++	boot();
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MIN_MS);
++	st = settings_begin();
++	st->dual_dwell_25ms = 200;
++	settings_end(now);
++	boot();
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MAX_MS);
++	st = settings_begin();
++	st->dual_dwell_25ms = 0;
++	settings_end(now);
++
+ 	st = settings_begin();
+ 	st->rs_stored = 0;	// never set: the defaults
+ 	st->zone_scan_dwell_25ms = 0;	// an old record: no zone-only value yet
+@@ -6123,6 +6151,30 @@ static void test_dmr_data_glue(void)
+ }
+ 
+ // Receive past the band table: the VFO tunes there only while the extension is on, and it never transmits
++// Settings > Talk > Dual watch speed: 100, 125 and 150 ms read back, reach the core and are stored in 25 ms units. Kept
++// apart from test_ui_settings: the tests after it are sensitive to how much simulated time has passed
++static void test_dual_dwell_ui(void)
++{
++	settings_t sv;
++
++	CHECK(ui_svc_setting_get(UI_SET_DUAL_DWELL_MS) == RADIO_DUAL_DWELL_MS);
++	static const uint16_t dual_dwells[] = { 100, 125, 150 };
++	for (size_t i = 0; i < sizeof dual_dwells / sizeof dual_dwells[0]; i++) {
++		CHECK(ui_svc_setting_set(UI_SET_DUAL_DWELL_MS, dual_dwells[i]));
++		ui_svc_apply(UI_SET_DUAL_DWELL_MS, dual_dwells[i]);
++		run(20);
++		CHECK(sm.set.dual_dwell_ms == dual_dwells[i] && ui_svc_setting_get(UI_SET_DUAL_DWELL_MS) == dual_dwells[i]);
++		settings_read(&sv);
++		CHECK(sv.dual_dwell_25ms == dual_dwells[i] / 25u);
++	}
++	ui_svc_apply(UI_SET_DUAL_DWELL_MS, 50);	// out of range: the core clamps, it never runs a faster visit
++	run(20);
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MIN_MS);
++	ui_svc_apply(UI_SET_DUAL_DWELL_MS, RADIO_DUAL_DWELL_MS);
++	run(20);
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MS);
++}
++
+ static void test_rx_ext(void)
+ {
+ 	setup_codeplug();
+@@ -13420,7 +13472,8 @@ int main(int argc, char **argv)
+ #if CONFIG_NXDN
+ 	test_nxdn();
+ #endif
+-	test_dmr_data_glue();	// (last: the data service's state carries over)
++	test_dmr_data_glue();	// (last but one: the data service's state carries over)
++	test_dual_dwell_ui();
+ 	test_factory_reset();
+ 	test_volume_step_of();
+ #if CONFIG_YSF
+diff --git a/tests/host/radioFeaturesTest.c b/tests/host/radioFeaturesTest.c
+index 888b411..d577794 100644
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -1516,6 +1516,59 @@ static void test_zone_scan_dwell_setting(void)
+ 	req(RREQ_SCAN, RSCAN_STOP);
+ }
+ 
++static void test_dual_dwell_setting(void)
++{
++	start();
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MS && RADIO_DUAL_DWELL_MS == 150 &&
++	      RADIO_SCAN_DUAL_MIN_DWELL_MS == RADIO_DUAL_DWELL_MS);
++	// Dual watch speed: only 100-150 ms are kept. 100 ms is three polls after the settle, which a DMR slot needs
++	radio_settings_t rs = sm.set;
++	rs.dual_dwell_ms = 0;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MIN_MS && RADIO_DUAL_DWELL_MIN_MS == 100);
++	rs.dual_dwell_ms = 75;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.set.dual_dwell_ms == 100);
++	rs.dual_dwell_ms = 1000;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.set.dual_dwell_ms == RADIO_DUAL_DWELL_MAX_MS && RADIO_DUAL_DWELL_MAX_MS == 150);
++
++	// The visit is 100 ms when chosen; the VFO scan's own dwell and the zone scan's are not touched
++	rs.dual_dwell_ms = 100;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.set.scan_dwell_ms == RADIO_SCAN_DWELL_MS && sm.set.zone_scan_dwell_ms == RADIO_ZONE_SCAN_DWELL_MS);
++	req(RREQ_VFO_SET, 146000000);
++	req(RREQ_ZONE_POS, 0);
++	radio_req_t dual = { RREQ_SCAN, RSCAN_DUAL, 1 };
++	radio_sm_request(&sm, &dual, now);
++	CHECK(sm.scan.kind == SCAN_DUAL && sm.scan.cfg.dwell_ms == 100 && sm.scan.cfg.settle_ms == RADIO_SCAN_ZONE_SETTLE_MS);
++	uint32_t steps = sm.scan.steps;
++	run(3 * RADIO_POLL_MS);
++	CHECK(sm.scan.steps == steps);
++	run(2 * RADIO_POLL_MS);
++	CHECK(sm.scan.steps == steps + 1);
++	// A faster pace than the 150 ms default: two visits fit in what one and a half took
++	steps = sm.scan.steps;
++	run(100 + 100 + RADIO_POLL_MS);
++	CHECK(sm.scan.steps >= steps + 2);
++
++	// A new choice applies to the scan already running, longer or shorter
++	rs.dual_dwell_ms = 150;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.scan.kind == SCAN_DUAL && sm.scan.cfg.dwell_ms == 150);
++	run(150 + RADIO_POLL_MS);
++	rs.dual_dwell_ms = 100;
++	radio_sm_set_settings(&sm, &rs, now);
++	CHECK(sm.scan.cfg.dwell_ms == 100);
++	req(RREQ_SCAN, RSCAN_STOP);
++
++	// A VFO scan and the zone scan keep their own dwell while dual watch is quick
++	req(RREQ_VFO_SET, 146000000);
++	req2(RREQ_SCAN_VFO, 146000000, 146100000);
++	CHECK(sm.scan.kind == SCAN_VFO && sm.scan.cfg.dwell_ms == RADIO_SCAN_DWELL_MS);
++	req(RREQ_SCAN, RSCAN_STOP);
++}
++
+ static void test_zone_priority_watch(void)
+ {
+ 	start();
+@@ -5200,6 +5253,7 @@ int main(void)
+ 	test_zone_scan();
+ 	test_scan_ptt_and_modes();
+ 	test_zone_scan_dwell_setting();
++	test_dual_dwell_setting();
+ 	test_zone_priority_watch();
+ 	test_zone_priority_resume_modes();
+ 	test_zone_scan_timing_options();
