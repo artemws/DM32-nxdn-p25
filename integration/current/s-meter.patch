@@ -1,0 +1,345 @@
+diff --git a/core/ui/fmt.c b/core/ui/fmt.c
+index c07f973..07809f4 100644
+--- a/core/ui/fmt.c
++++ b/core/ui/fmt.c
+@@ -231,3 +231,27 @@ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
+ 	}
+ 	sb_compass(b, bearing);
+ }
++
++void sb_s_reading(sbuf_t *b, int dbm)
++{
++	if (dbm < S_METER_S1_DBM) {
++		sb_str(b, "S0");
++	} else if (dbm < S_METER_S9_DBM) {
++		sb_chr(b, 'S');
++		sb_u32(b, (uint32_t)(1 + (dbm - S_METER_S1_DBM) / 6), 1);
++	} else {
++		int over = (dbm - S_METER_S9_DBM) / 10 * 10;
++		sb_str(b, "S9");
++		if (over > S_METER_OVER_MAX)
++			over = S_METER_OVER_MAX;
++		if (over > 0) {
++			sb_chr(b, '+');
++			sb_u32(b, (uint32_t)over, 1);
++		}
++	}
++}
++
++int s_meter_seg_dbm(int i)
++{
++	return i < S_METER_S_SEGS ? S_METER_S1_DBM + 6 * i : S_METER_S9_DBM + 10 * (i - S_METER_S_SEGS + 1);
++}
+diff --git a/core/ui/fmt.h b/core/ui/fmt.h
+index 6f662a2..192c79b 100644
+--- a/core/ui/fmt.h
++++ b/core/ui/fmt.h
+@@ -45,4 +45,18 @@ void sb_compass(sbuf_t *b, uint16_t bearing);
+ // A distance and a compass point: "850 m NE", "12.3 km S", "240 km W"
+ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing);
+ 
++// S meter, as the IARU Region 1 recommends for 30 MHz and up: S9 is -93 dBm, every point below it is 6 dB (S1 -141 dBm),
++// and above S9 the reading goes up in 10 dB steps, to S9+60. The radio's RSSI is only as exact as the receiver's
++// calibration, so the points are as good as that
++#define S_METER_S1_DBM (-141)
++#define S_METER_S9_DBM (-93)
++#define S_METER_OVER_MAX 60
++#define S_METER_S_SEGS 9	// the bar has one segment for each of S1..S9
++#define S_METER_OVER_SEGS 4	// and one each for S9+10, +20, +30, +40
++#define S_METER_SEGS (S_METER_S_SEGS + S_METER_OVER_SEGS)
++// The reading as it is said: "S0" under S1, "S7", "S9", "S9+20"
++void sb_s_reading(sbuf_t *b, int dbm);
++// The level in dBm at which bar segment i (0..S_METER_SEGS-1) lights
++int s_meter_seg_dbm(int i);
++
+ #endif
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 55e6e40..c2de3a5 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -2042,8 +2042,10 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+ 		gfx_text(f, x, y, buf, ui_col.fg);
+ }
+ 
+-// RX signal meter: segments for -120 .. -60 dBm
+-static void draw_meter(int x, int y, int w, int h, int16_t dbm)
++// S meter: the reading and the segment levels are in fmt.c (sb_s_reading, s_meter_seg_dbm)
++
++// The Factory style keeps its own meter: a ladder of 10 segments for -120 .. -60 dBm, and the level in dBm beside it
++static void draw_meter_factory(int x, int y, int w, int h, int16_t dbm)
+ {
+ 	int seg = 10;
+ 	int pitch = w / seg;
+@@ -2081,6 +2083,81 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
+ 	}
+ }
+ 
++// The bar of the S meter: one segment for each S point, rising like a signal-strength icon, then four more in the
++// warning color above S9. An unlit segment stays as a dim trough (outline on a 1 bpp panel)
++static void draw_s_bar(int x, int y, int w, int h, int16_t dbm)
++{
++	bool mono = gfx_bpp() == 1;
++	int min_h = h * 2 / 5 > 1 ? h * 2 / 5 : 1;
++	for (int i = 0; i < S_METER_SEGS; i++) {
++		int x0 = x + i * w / S_METER_SEGS, x1 = x + (i + 1) * w / S_METER_SEGS - 1;	// a 1 px gap before the next
++		int sh = min_h + (h - min_h) * i / (S_METER_SEGS - 1);
++		int sw = x1 - x0 > 0 ? x1 - x0 : 1;
++		bool lit = dbm >= s_meter_seg_dbm(i);
++		color_t on = i < S_METER_S_SEGS ? ui_col.rx : ui_col.warn;
++		if (lit)
++			gfx_fill(x0, y + h - sh, sw, sh, on);
++		else if (mono)
++			gfx_rect(x0, y + h - sh, sw, sh, ui_col.line);
++		else
++			gfx_fill(x0, y + h - sh, sw, sh, ui_col.line);
++	}
++}
++
++// The meter in a row of height rowh at y: the S bar, or the Factory style's ladder
++static void draw_meter(int x, int y, int w, int rowh, int16_t dbm)
++{
++	if (factory_ui_enabled()) {
++		draw_meter_factory(x, y + rowh / 4, w, rowh / 2, dbm);
++		return;
++	}
++	int bh = rowh * 3 / 4;
++	draw_s_bar(x, y + (rowh - bh) / 2, w, bh, dbm);
++}
++
++// The level in dBm, small and dim, at the right edge
++static void draw_dbm(const font_t *f, int y, int w, int16_t dbm)
++{
++	char d[16];
++	sbuf_t b;
++	sb_init(&b, d, sizeof d);
++	sb_i32(&b, dbm);
++	sb_str(&b, " dBm");
++	gfx_text(f, w - gfx_text_width(f, d), y, d, ui_col.dim);
++}
++
++// One row of reception: the bar, then the reading in the row's font ("S7"). With dbm, the level in dBm follows at the
++// right edge in the small font where a bar of a third of the row is left. The reading has the room of the widest one,
++// so the bar does not change length from one reading to the next. The Factory style keeps its own row: the level in
++// dBm and the ladder before it
++static void draw_signal_row(const font_t *f, int y, int w, int16_t dbm, bool with_dbm)
++{
++	char s[16];
++	sbuf_t b;
++	if (factory_ui_enabled()) {
++		sb_init(&b, s, sizeof s);
++		sb_i32(&b, dbm);
++		sb_str(&b, " dBm");
++		int tw = gfx_text_width(f, s);
++		gfx_text(f, w - tw, y, s, ui_col.fg);
++		draw_meter(0, y, w - tw - f->w, f->h, dbm);
++		return;
++	}
++	const font_t *sm = ui_layout.small;
++	sb_init(&b, s, sizeof s);
++	sb_s_reading(&b, dbm);
++	int sw = gfx_text_width(f, "S9+60");
++	int dw = gfx_text_width(sm, "-150 dBm");
++	int gap = f->w / 2 > 2 ? f->w / 2 : 2;
++	if (with_dbm && w - sw - dw - 2 * gap < w / 3)
++		with_dbm = false;
++	int tx = w - sw - (with_dbm ? dw + gap : 0);
++	gfx_text(f, tx, y, s, ui_col.fg);
++	if (with_dbm)
++		draw_dbm(sm, y + f->h - sm->h, w, dbm);
++	draw_meter(0, y, tx - gap, f->h, dbm);
++}
++
+ // A hardware option the radio still needs from a person (board_hwopt_pending, hal_hwopt.h): what to do, on the home
+ // screen and when PTT is refused
+ static void hwopt_needed(sbuf_t *b)
+@@ -2772,12 +2849,7 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
+ 	}
+ 	if (y + L->small->h <= L->hint_y) {
+ 		int16_t dbm = d->rssi_dbm != 0 ? d->rssi_dbm : v->rssi_dbm;
+-		sb_init(&b, buf, sizeof buf);
+-		sb_i32(&b, dbm);
+-		sb_str(&b, " dBm");
+-		int tw = gfx_text_width(L->small, buf);
+-		gfx_text(L->small, w - tw, y, buf, ui_col.fg);
+-		draw_meter(0, y + L->small->h / 4, w - tw - L->small->w, L->small->h / 2, dbm);
++		draw_signal_row(L->small, y, w, dbm, true);
+ 
+ 		y += L->small->h + 2;
+ 	}
+@@ -3051,11 +3123,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+ 				break;
+ 		}
+ #endif
+-		sb_i32(&b, v->rssi_dbm);
+-		sb_str(&b, " dBm");
+-		int tw = gfx_text_width(big, buf);
+-		gfx_text(big, w - tw, y, buf, ui_col.fg);
+-		draw_meter(0, y + big->h / 4, w - tw - big->w, big->h / 2, v->rssi_dbm);
++		draw_signal_row(big, y, w, v->rssi_dbm, !two);
+ 		if (!two)
+ 			break;
+ #if CONFIG_M17
+@@ -3082,6 +3150,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+ #endif
+ 		gfx_text(sm, 0, y2, v->monitor ? TR(ACTIVITY_STATE_SQUELCH_OPEN, "Squelch open") :
+ 			TR(STATE_RECEIVING, "Receiving"), ui_col.rx);
++		if (!factory_ui_enabled())
++			draw_dbm(sm, y2, w, v->rssi_dbm);
+ 		break;
+ 	}
+ 	case RS_TX: {
+@@ -3482,12 +3552,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+ 	sb_str(&b, (v->ysf.flags & RADIO_YSF_NARROW) ? " 6.25k" : " 12.5k");
+ 	y = call_line(L->small, y, buf, ui_col.dim) + 2;
+ 	if (rx && y + L->small->h <= L->hint_y) {
+-		sb_init(&b, buf, sizeof buf);
+-		sb_i32(&b, v->rssi_dbm);
+-		sb_str(&b, " dBm");
+-		int tw = gfx_text_width(L->small, buf);
+-		gfx_text(L->small, w - tw, y, buf, ui_col.fg);
+-		draw_meter(0, y + L->small->h / 4, w - tw - L->small->w, L->small->h / 2, v->rssi_dbm);
++		draw_signal_row(L->small, y, w, v->rssi_dbm, true);
+ 		y += L->small->h + 2;
+ 		if (v->ysf.dest[0]) {
+ 			sb_init(&b, buf, sizeof buf);
+@@ -4282,7 +4347,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
+ 				sb_str(&b, TR(DUAL_STATE_MUTED, ", muted"));
+ 			int x = gfx_text(sm, 0, y, buf, ui_col.rx) + sm->w;
+ 			if (w - x >= 4 * sm->w)
+-				draw_meter(x, y + sm->h / 4, w - x, sm->h / 2, d->pane[i].rssi_dbm);
++				draw_meter(x, y, w - x, sm->h, d->pane[i].rssi_dbm);
+ 			y += sm->h;
+ 			lines--;
+ 		}
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+index d4e83a9..f20075d 100644
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -182,6 +182,16 @@ one point per 100 ms while the graph is visible and leaves gaps during TX, recei
+ A retune to another frequency clears the trace. The graph uses a fixed −150 to −30 dBm range or an automatic range
+ based on the visible history. The backlight uses its active brightness while the graph is visible.
+ 
++**S meter.** While a signal is received, Home, the YSF screen, the data-call screen and dual watch show it as an S meter:
++a bar of 13 segments rising like a signal icon, one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
++and +40 (the warning color), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
++below it is 6 dB (S1 is −141 dBm) and above it the reading goes up in 10 dB steps to S9+60, as the IARU Region 1
++recommends from 30 MHz up. The dBm follows, small and dim, at the right edge of the row on a one-row Activity region,
++or on the "Receiving" line below it on a two-row one; a display too narrow for it shows the points alone. The points are
++only as exact as the receiver's RSSI calibration. The reading has the room of the widest one ("S9+60"), so the bar does not
++change length. The Factory visual style (Settings > Visual style) keeps its own meter: the classic ladder of 10 segments
++for −120 to −60 dBm, with the level in dBm. The mapping is `sb_s_reading` and `s_meter_seg_dbm` in `core/ui/fmt.c`, `tests/host/smeterTest.c`.
++
+ ### 2.1 Channel editor
+ 
+ The Channel screen edits a working copy of the channel. Nothing is written until the user saves.
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index c7f4f37..0947591 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -786,6 +786,11 @@ TESTS   += gfxTest
+ gfxTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DCONFIG_NET_WEBCTL=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c
+ 
++# The S meter's reading and segment levels (core/ui/fmt.c)
++TESTS += smeterTest
++smeterTest: smeterTest.c $(UI) $(CORE)/radio/radio_am.c $(LANG_H) $(wildcard $(CORE)/ui/*.h)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DCONFIG_NET_WEBCTL=1 -o $@ smeterTest.c $(UI) $(CORE)/radio/radio_am.c
++
+ TESTS += gfxSplashTest
+ gfxSplashTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DGFX_MAX_ROWS=320 -DCONFIG_NET_WEBCTL=1 -DCONFIG_SPLASH_IMAGE=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c -lz
+@@ -1999,6 +2004,7 @@ run-digital-extras: p25EngineTestDes ambeVoiceReplayTest gfxSplashTest radioCore
+                     radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioFeaturesReplayTest uiFlowTestReplay
+ 	./p25EngineTestDes
+ 	./ambeVoiceReplayTest
++	./smeterTest
+ 	./gfxSplashTest
+ 	./radioCoreTestAirInterop
+ 	./radioCoreTestMonitor
+diff --git a/tests/host/smeterTest.c b/tests/host/smeterTest.c
+new file mode 100644
+index 0000000..933f239
+--- /dev/null
++++ b/tests/host/smeterTest.c
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
++// The S meter's reading and segment levels (core/ui/fmt.c): S9 is -93 dBm, 6 dB a point below it, 10 dB steps above.
++#include <stdio.h>
++#include <string.h>
++
++#include "board.h"
++#include "ui/fmt.h"
++
++const board_t board = { 0 };	// the UI sources the test links with look at the board
++
++static int failures, checks;
++#define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++static const char *reading(int dbm)
++{
++	static char buf[16];
++	sbuf_t b;
++	sb_init(&b, buf, sizeof buf);
++	sb_s_reading(&b, dbm);
++	return buf;
++}
++
++static void check_reading(int dbm, const char *want)
++{
++	CHECK(strcmp(reading(dbm), want) == 0, "%d dBm reads \"%s\", not \"%s\"", dbm, reading(dbm), want);
++}
++
++int main(void)
++{
++	// The points: the lowest level of each is the multiple of 6 dB from S1
++	check_reading(-160, "S0");
++	check_reading(-142, "S0");
++	check_reading(-141, "S1");
++	check_reading(-136, "S1");
++	check_reading(-135, "S2");
++	check_reading(-123, "S4");
++	check_reading(-117, "S5");
++	check_reading(-105, "S7");
++	check_reading(-100, "S7");
++	check_reading(-99, "S8");
++	check_reading(-95, "S8");
++	check_reading(-94, "S8");
++	check_reading(-93, "S9");
++	// Above S9 in steps of 10 dB, up to S9+60
++	check_reading(-90, "S9");
++	check_reading(-84, "S9");
++	check_reading(-83, "S9+10");
++	check_reading(-74, "S9+10");
++	check_reading(-73, "S9+20");
++	check_reading(-55, "S9+30");
++	check_reading(-53, "S9+40");
++	check_reading(-33, "S9+60");
++	check_reading(-20, "S9+60");
++	check_reading(0, "S9+60");
++	// No reading is longer than "S9+60": the row reserves that much room for it
++	for (int dbm = -170; dbm <= 10; dbm++)
++		CHECK(strlen(reading(dbm)) <= 5, "\"%s\" is at most 5 characters", reading(dbm));
++
++	// The bar's segments: S1..S9 each 6 dB apart from -141 dBm, then four of 10 dB from S9+10; every one lights where
++	// the reading reaches that point
++	CHECK(S_METER_SEGS == 13 && S_METER_S_SEGS == 9 && S_METER_OVER_SEGS == 4, "thirteen segments");
++	CHECK(s_meter_seg_dbm(0) == -141 && s_meter_seg_dbm(8) == -93, "S1 and S9 are the first and the ninth");
++	CHECK(s_meter_seg_dbm(9) == -83 && s_meter_seg_dbm(12) == -53, "S9+10 .. S9+40 follow");
++	for (int i = 1; i < S_METER_SEGS; i++)
++		CHECK(s_meter_seg_dbm(i) > s_meter_seg_dbm(i - 1), "segment %d is above segment %d", i, i - 1);
++	for (int i = 0; i < S_METER_S_SEGS; i++) {
++		char want[8];
++		snprintf(want, sizeof want, "S%d", i + 1);
++		check_reading(s_meter_seg_dbm(i), want);
++	}
++	for (int i = S_METER_S_SEGS; i < S_METER_SEGS; i++) {
++		char want[8];
++		snprintf(want, sizeof want, "S9+%d", 10 * (i - S_METER_S_SEGS + 1));
++		check_reading(s_meter_seg_dbm(i), want);
++	}
++
++	printf("%d checks, %d failures\n", checks, failures);
++	return failures != 0;
++}
