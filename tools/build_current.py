@@ -310,6 +310,8 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'classic-ui.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'tools-visible-shortcuts.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Receive screens: an S meter (S1-S9, S9+10..+40) and the reading in S points; the Factory style keeps its ladder
+	run('git', 'apply', '--binary', PATCH_DIR / 's-meter.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
