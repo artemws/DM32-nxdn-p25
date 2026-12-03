@@ -326,6 +326,8 @@ def prepare(tree, dstar=False):
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Receive screens: an S meter (S1-S9, S9+10..+40) and the reading in S points; the Classic style keeps its ladder
 	run('git', 'apply', '--binary', PATCH_DIR / 's-meter.patch', cwd=tree)
+	# DM-32UV: the FD6818's RSSI reads high behind the front end; take the correction off the FM and DMR level
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-rssi-cal.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
