@@ -324,6 +324,8 @@ def prepare(tree, dstar=False):
 	# M17 '#' addresses: "#PARROT" is 40^9 plus base-40 of the up to 8 characters after the '#', sent and shown
 	run('git', 'apply', '--binary', PATCH_DIR / 'm17-hash-address.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Receive screens: an S meter (S1-S9, S9+10..+40) and the reading in S points; the Classic style keeps its ladder
+	run('git', 'apply', '--binary', PATCH_DIR / 's-meter.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
