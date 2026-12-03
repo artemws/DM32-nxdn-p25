@@ -1,0 +1,139 @@
+diff --git a/boards/dm32/dm32_rssi_cal.h b/boards/dm32/dm32_rssi_cal.h
+new file mode 100644
+index 0000000..7d4da66
+--- /dev/null
++++ b/boards/dm32/dm32_rssi_cal.h
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
++// The DM-32UV's RSSI correction (docs/spec/hardware-dm32.md 8.4): FD6818's register 0x67 / 2 - 160 reads high behind
++// the radio's front end, by an amount that changes with frequency, so the FM and DMR level adds these points (dB, see
++// fd6818_rssi_cal_db for how it reads them). AM has its own level and is not corrected.
++//
++// PROVISIONAL. The points are the DM-1801 Pro's (the same chip, measured against another radio, hardware-dm1801pro.md
++// 5.4); what supports them on the DM-32UV is the idle channel with the stock antenna and the squelch open, 12.5 kHz FM:
++// about -90 dBm on VHF (146-150 MHz) and -111 dBm on UHF (435 MHz) before the correction, -126 and -127 dBm after it,
++// the thermal floor of that bandwidth (-133 dBm) and a noise figure of 6-7 dB. They have not been checked against a
++// signal generator; replace them with the radio's own measurement when there is one
++#ifndef DM32_RSSI_CAL_H
++#define DM32_RSSI_CAL_H
++
++#include "rf/fd6818/fd6818.h"
++
++static const fd6818_rssi_cal_t dm32_rssi_cal[] = {
++	{ 136, -26 }, { 140, -36 }, { 150, -36 }, { 162, -41 }, { 174, -40 },
++	{ 400, -16 }, { 451, -16 }, { 461, -11 }, { 467, -10 }, { 470, -10 },
++};
++#define DM32_RSSI_CAL_N ((uint8_t)(sizeof dm32_rssi_cal / sizeof dm32_rssi_cal[0]))
++
++#endif
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 37470a1..c2b35b5 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -6,6 +6,7 @@
+ // The FD6818 is also driven from the DMR interrupts (the per-burst TX / RX switch), so every FD6818 frame runs with
+ // interrupts off (the bus's crit_enter); a frame takes about 50 us.
+ #include "dm32.h"
++#include "dm32_rssi_cal.h"
+ #include "config.h"
+ #include "pins.h"
+ #include "platform.h"
+@@ -757,8 +758,12 @@ static void status(radio_status_t *st)
+ 	st->noise = mode == RADIO_MODE_FM && have_rx && !asleep && !transmitting && !fd6818_am_on(&fd) ?
+ 		fd6818_dm32_fm_noise(r65, rx_hz) : fd6818_noise(r65);
+ #if CONFIG_AM_RX
+-	(void)fd6818_am_status(&fd, r65, r67, &st->rssi_dbm, &st->noise);	// AM: its own level and squelch value
++	bool am = fd6818_am_status(&fd, r65, r67, &st->rssi_dbm, &st->noise);	// AM: its own level and squelch value
++#else
++	const bool am = false;
+ #endif
++	if (!am)	// FM and DMR: the front end reads high, dm32_rssi_cal.h takes that off
++		st->rssi_dbm = (int16_t)(st->rssi_dbm + fd6818_rssi_cal_db(dm32_rssi_cal, DM32_RSSI_CAL_N, rx_hz));
+ 	st->carrier = false;
+ 	st->tone_ok = mode != RADIO_MODE_FM || fd6818_rx_tone_ok(&fd, fd_tone(rx_tone.type));
+ }
+diff --git a/docs/spec/hardware-dm32.md b/docs/spec/hardware-dm32.md
+index 730e098..065c196 100644
+--- a/docs/spec/hardware-dm32.md
++++ b/docs/spec/hardware-dm32.md
+@@ -767,7 +767,7 @@ Checked on the radio by hand (2026-10-30): 10 ppm moved the carrier 4400 Hz, as
+ 
+ | Item | Register | Use |
+ |---|---|---|
+-| RSSI | 0x67 bits 8:0 | dBm = value / 2 - 160 (FD6818 programming guide; reg 0x2C bits 4:0 hold the external LNA gain the chip takes off) |
++| RSSI | 0x67 bits 8:0 | dBm = value / 2 - 160 (FD6818 programming guide; reg 0x2C bits 4:0 hold the external LNA gain the chip takes off). Behind the radio's front end this reads high, by an amount that changes with frequency (the DM-1801 Pro measured +10 to +41 dB, hardware-dm1801pro.md 5.4), so `status()` adds the points of `dm32_rssi_cal.h` to the FM and DMR level (AM has its own level and is not corrected). **Provisional**: the points are the DM-1801 Pro's; on the DM-32UV the idle channel with the stock antenna and the squelch open read -90 dBm on VHF (146-150 MHz) and -111 dBm on UHF (435 MHz) before it, -126 and -127 dBm after, the 12.5 kHz thermal floor (-133 dBm) plus a 6-7 dB noise figure. Not yet checked against a signal generator |
+ | Noise | 0x65 low byte | Larger = more noise. No signal: 43-63 (UHF 43-51 on most channels, VHF 57-63); strong carrier: 8. The core's squelch levels open below 64 down to 40, so RadioFoundry adds 25 (`fd6818_noise`), or every level opens on noise. Measured on a DM-1801 Pro (measured) |
+ | Sub-audio mode | 0x51 | b15 on (receive and transmit), b13 DCS inverted, b12 1 = CTCSS / 0 = DCS, b11 24-bit DCS, b6:0 gain. RadioFoundry: 0x9045 CTCSS, 0x8045 DCS, 0xA045 DCS inverted, 0 off |
+ | Tone word | 0x07 | b12:0 = Hz × 20.64888 (88.5 Hz → 0x0723, 100.0 Hz → 0x0811); b13 set selects the second (tail) tone word. DCS uses 0x0AD7 (134.4 Hz, the bit rate) |
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 9168151..779c746 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -1361,7 +1361,7 @@ run-f4stub: f4stubTest f4stubSim
+ HRC7    := $(ROOT)/drivers/modem/hrc7000
+ TESTS   += fd6818Test st7567Test st7735Test st7789Test keymatrixTest sharedPttTest plugPttTest hrc7000DmrTest baofengCalTest chswitchTest
+ 
+-fd6818Test: fd6818Test.c $(ROOT)/drivers/rf/fd6818/fd6818.c $(RFBUS) $(ROOT)/drivers/rf/fd6818/fd6818_setup_b.c $(ROOT)/drivers/rf/fd6818/fd6818.h $(SUBAUDIO)
++fd6818Test: fd6818Test.c $(ROOT)/drivers/rf/fd6818/fd6818.c $(RFBUS) $(ROOT)/drivers/rf/fd6818/fd6818_setup_b.c $(ROOT)/drivers/rf/fd6818/fd6818.h $(ROOT)/boards/dm32/dm32_rssi_cal.h $(SUBAUDIO)
+ 	$(CC) $(CFLAGS) -Wshadow -o $@ fd6818Test.c $(ROOT)/drivers/rf/fd6818/fd6818.c $(RFBUS) $(ROOT)/drivers/rf/fd6818/fd6818_setup_b.c $(SUBAUDIO)
+ 
+ st7567Test: st7567Test.c $(ROOT)/drivers/display/st7567/st7567.c $(ROOT)/drivers/display/st7567/st7567.h
+diff --git a/tests/host/fd6818Test.c b/tests/host/fd6818Test.c
+index d3028f3..99d2c61 100644
+--- a/tests/host/fd6818Test.c
++++ b/tests/host/fd6818Test.c
+@@ -6,6 +6,7 @@
+ #include <string.h>
+ #include "rf/fd6818/fd6818.h"
+ #include "rf/subaudio/subaudio.h"
++#include "../../boards/dm32/dm32_rssi_cal.h"
+ 
+ 
+ static int failures;
+@@ -157,6 +158,36 @@ static int find_last(uint8_t reg)
+ 	return -1;
+ }
+ 
++// The DM-32UV's RSSI correction (boards/dm32/dm32_rssi_cal.h): sorted points in two bands, the values the radio's own
++// reading takes off, and the idle-channel floors it was checked against
++static void test_dm32_rssi_cal(void)
++{
++	const uint8_t n = DM32_RSSI_CAL_N;
++	CHECK(n >= 2);
++	for (uint8_t i = 1; i < n; i++)
++		CHECK(dm32_rssi_cal[i].mhz > dm32_rssi_cal[i - 1].mhz);
++	// VHF takes more off than UHF, and the points are corrections (negative)
++	for (uint8_t i = 0; i < n; i++)
++		CHECK(dm32_rssi_cal[i].db < 0 && dm32_rssi_cal[i].db >= -60);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 136000000u) == -26);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 146500000u) == -36);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 150000000u) == -36);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 162000000u) == -41);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 174000000u) == -40);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 435000000u) == -16);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 451000000u) == -16);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 461000000u) == -11);
++	CHECK(fd6818_rssi_cal_db(dm32_rssi_cal, n, 470000000u) == -10);
++	// A reading of 0x67 for the idle channel with the stock antenna: VHF -90 dBm (raw 70 = 0x8C), UHF -111 dBm (raw 49 = 0x62)
++	int vhf = fd6818_rssi_dbm(0x8C) + fd6818_rssi_cal_db(dm32_rssi_cal, n, 148000000u);
++	int uhf = fd6818_rssi_dbm(0x62) + fd6818_rssi_cal_db(dm32_rssi_cal, n, 435000000u);
++	CHECK(fd6818_rssi_dbm(0x8C) == -90 && fd6818_rssi_dbm(0x62) == -111);
++	// Both land on the 12.5 kHz noise floor: -133 dBm thermal plus a 5-9 dB noise figure
++	CHECK(vhf >= -128 && vhf <= -124);
++	CHECK(uhf >= -128 && uhf <= -124);
++	CHECK(vhf - uhf >= -3 && vhf - uhf <= 3);
++}
++
+ static void test_rssi_cal(void)
+ {
+ 	static const fd6818_rssi_cal_t t[] = { { 136, -26 }, { 140, -36 }, { 174, -40 }, { 400, -25 }, { 446, -25 },
+@@ -827,6 +858,7 @@ int main(void)
+ 	test_burst_tables();
+ 	test_helpers();
+ 	test_rssi_cal();
++	test_dm32_rssi_cal();
+ 	test_frames();
+ 	test_sequences();
+ 	test_rx_tones();
