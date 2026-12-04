@@ -80,7 +80,7 @@ index 6f662a2..2f24870 100644
 +
  #endif
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
-index 5321813..17bdb03 100644
+index 5321813..c4c01aa 100644
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
 @@ -2088,8 +2088,10 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
@@ -96,31 +96,19 @@ index 5321813..17bdb03 100644
  {
  	int seg = 10;
  	int pitch = w / seg;
-@@ -2127,6 +2129,84 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
+@@ -2127,6 +2129,72 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
  	}
  }
  
-+// The bar of the S meter: one segment for each S point, rising like a signal-strength icon, then four more in the
-+// warning color above S9. An unlit segment stays as a dim trough, or as an outline where there is no dim color to use: on
-+// a 1 bpp panel, and in the High contrast theme, whose line color is white and would make an empty segment brighter than
-+// a lit one (a segment too low for an outline keeps its base line)
++// The bar of the S meter: it grows with the signal. One segment for each S point, rising like a signal-strength icon,
++// then four more in the warning color above S9; only the segments the level has reached are drawn, so an empty bar is
++// an empty row and none of the scale beyond the signal shows
 +static void draw_s_bar(int x, int y, int w, int h, int16_t dbm)
 +{
-+	bool mono = gfx_bpp() == 1;
-+	bool hollow = mono || ui_theme == UI_THEME_HIGH_CONTRAST;
-+	for (int i = 0; i < S_METER_SEGS; i++) {
++	for (int i = 0; i < S_METER_SEGS && dbm >= s_meter_seg_dbm(i); i++) {
 +		int sx, sw, sh;
 +		s_meter_seg_rect(w, h, i, &sx, &sw, &sh);
-+		bool lit = dbm >= s_meter_seg_dbm(i);
-+		color_t on = i < S_METER_S_SEGS ? ui_col.rx : ui_col.warn;
-+		if (lit)
-+			gfx_fill(x + sx, y + h - sh, sw, sh, on);
-+		else if (hollow && (mono || sh >= 3))
-+			gfx_rect(x + sx, y + h - sh, sw, sh, ui_col.line);
-+		else if (hollow)
-+			gfx_fill(x + sx, y + h - 1, sw, 1, ui_col.line);
-+		else
-+			gfx_fill(x + sx, y + h - sh, sw, sh, ui_col.line);
++		gfx_fill(x + sx, y + h - sh, sw, sh, i < S_METER_S_SEGS ? ui_col.rx : ui_col.warn);
 +	}
 +}
 +
@@ -181,7 +169,7 @@ index 5321813..17bdb03 100644
  // A hardware option the radio still needs from a person (board_hwopt_pending, hal_hwopt.h): what to do, on the home
  // screen and when PTT is refused
  static void hwopt_needed(sbuf_t *b)
-@@ -2819,12 +2899,7 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
+@@ -2819,12 +2887,7 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
  	}
  	if (y + L->small->h <= L->hint_y) {
  		int16_t dbm = d->rssi_dbm != 0 ? d->rssi_dbm : v->rssi_dbm;
@@ -195,7 +183,7 @@ index 5321813..17bdb03 100644
  
  		y += L->small->h + 2;
  	}
-@@ -3098,11 +3173,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3098,11 +3161,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  				break;
  		}
  #endif
@@ -208,7 +196,7 @@ index 5321813..17bdb03 100644
  		if (!two)
  			break;
  #if CONFIG_M17
-@@ -3129,6 +3200,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3129,6 +3188,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  #endif
  		gfx_text(sm, 0, y2, v->monitor ? TR(ACTIVITY_STATE_SQUELCH_OPEN, "Squelch open") :
  			TR(STATE_RECEIVING, "Receiving"), ui_col.rx);
@@ -217,7 +205,7 @@ index 5321813..17bdb03 100644
  		break;
  	}
  	case RS_TX: {
-@@ -3534,12 +3607,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -3534,12 +3595,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
  	sb_str(&b, (v->ysf.flags & RADIO_YSF_NARROW) ? " 6.25k" : " 12.5k");
  	y = call_line(L->small, y, buf, ui_col.dim) + 2;
  	if (rx && y + L->small->h <= L->hint_y) {
@@ -231,7 +219,7 @@ index 5321813..17bdb03 100644
  		y += L->small->h + 2;
  		if (v->ysf.dest[0]) {
  			sb_init(&b, buf, sizeof buf);
-@@ -4002,7 +4070,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -4002,7 +4058,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
      else sb_str(&b, "S0");
      int tw = gfx_text_width(sm, buf);
      gfx_text(sm, w - tw, y, buf, ui_col.fg);
@@ -240,7 +228,7 @@ index 5321813..17bdb03 100644
      y += sm->h + 3;
      sb_init(&b, buf, sizeof buf); sb_str(&b, mode_word(v)); sb_str(&b, "  ");
      if (v->am || v->ch.rx_only) sb_str(&b, "RX only");
-@@ -4646,7 +4714,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
+@@ -4646,7 +4702,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
  				sb_str(&b, TR(DUAL_STATE_MUTED, ", muted"));
  			int x = gfx_text(sm, 0, y, buf, ui_col.rx) + sm->w;
  			if (w - x >= 4 * sm->w)
@@ -249,7 +237,7 @@ index 5321813..17bdb03 100644
  			y += sm->h;
  			lines--;
  		}
-@@ -4819,7 +4887,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
+@@ -4819,7 +4875,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
      right = gfx_text_width(sm, buf);
      int my = end - sm->h;
      gfx_text(sm, w - right, my, buf, ui_col.dim);
@@ -259,7 +247,7 @@ index 5321813..17bdb03 100644
  #endif
  
 diff --git a/docs/spec/ui.md b/docs/spec/ui.md
-index d4e83a9..786505e 100644
+index d4e83a9..a1e8b10 100644
 --- a/docs/spec/ui.md
 +++ b/docs/spec/ui.md
 @@ -182,6 +182,17 @@ one point per 100 ms while the graph is visible and leaves gaps during TX, recei
@@ -268,8 +256,8 @@ index d4e83a9..786505e 100644
  
 +**S meter.** While a signal is received, Home, the YSF screen, the data-call screen and dual watch show it as an S meter:
 +a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`), one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
-+and +40 (the warning color), an unlit segment a dim trough (an outline on a 1 bpp panel and in the High contrast
-+theme, whose line color is white), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
++and +40 (the warning color), drawn only as far as the signal reaches (the bar grows from the left with it, and no empty
++segment of the scale shows), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
 +below it is 6 dB (S1 is −141 dBm) and above it the reading goes up in 10 dB steps to S9+60, as the IARU Region 1
 +recommends from 30 MHz up. The dBm follows, small and dim, at the right edge of the row on a one-row Activity region,
 +or on the "Receiving" line below it on a two-row one; a display too narrow for it shows the points alone. The points are
