@@ -354,6 +354,8 @@ def prepare(tree, dstar=False):
 	# Optional D-STAR microphone tone, preserving the existing sound at Normal.
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-eq.patch', cwd=tree)
+	# Receive screens: an S meter that grows with the signal (S1-S9, S9+10..+40), the reading in S points beside the dBm; Classic style keeps its ladder
+	run('git', 'apply', '--binary', PATCH_DIR / 's-meter.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
