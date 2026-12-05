@@ -1,8 +1,8 @@
 diff --git a/core/ui/fmt.c b/core/ui/fmt.c
-index c07f973..cc58e08 100644
+index c07f973..8d35d3a 100644
 --- a/core/ui/fmt.c
 +++ b/core/ui/fmt.c
-@@ -231,3 +231,54 @@ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
+@@ -231,3 +231,56 @@ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
  	}
  	sb_compass(b, bearing);
  }
@@ -41,6 +41,8 @@ index c07f973..cc58e08 100644
 +		sg = h - (rise / steps) * (steps - i);
 +	else if (h > steps)
 +		sg = h - (steps - i);	// one pixel a segment, the first as low as it takes
++	else if (h >= S_METER_RAMP_MIN_H)
++		sg = i + 1 < h ? i + 1 : h;	// one pixel a segment from 1 px, level at the full height once it is reached
 +	else if (rise > 0)
 +		sg = h - (steps - i) / ((steps + rise - 1) / rise);
 +	*sh = sg < 1 ? 1 : sg;
@@ -58,10 +60,10 @@ index c07f973..cc58e08 100644
 +	return i < S_METER_S_SEGS ? S_METER_S1_DBM + 6 * i : S_METER_S9_DBM + 10 * (i - S_METER_S_SEGS + 1);
 +}
 diff --git a/core/ui/fmt.h b/core/ui/fmt.h
-index 6f662a2..fcd5af7 100644
+index 6f662a2..a642e7c 100644
 --- a/core/ui/fmt.h
 +++ b/core/ui/fmt.h
-@@ -45,4 +45,26 @@ void sb_compass(sbuf_t *b, uint16_t bearing);
+@@ -45,4 +45,30 @@ void sb_compass(sbuf_t *b, uint16_t bearing);
  // A distance and a compass point: "850 m NE", "12.3 km S", "240 km W"
  void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing);
  
@@ -74,6 +76,8 @@ index 6f662a2..fcd5af7 100644
 +#define S_METER_S_SEGS 9	// the bar has one segment for each of S1..S9
 +#define S_METER_OVER_SEGS 4	// and one each for S9+10, +20, +30, +40
 +#define S_METER_SEGS (S_METER_S_SEGS + S_METER_OVER_SEGS)
++// A bar this tall or more rises by one pixel for each segment (see s_meter_seg_rect); a lower one has no room for that
++#define S_METER_RAMP_MIN_H 9
 +// The reading as it is said: "S0" under S1, "S7", "S9", "S9+20"
 +void sb_s_reading(sbuf_t *b, int dbm);
 +// The level in dBm at which bar segment i (0..S_METER_SEGS-1) lights
@@ -81,18 +85,20 @@ index 6f662a2..fcd5af7 100644
 +// Where segment i of the bar sits in a box of w by h pixels: its left edge and width, and its height, standing on the
 +// bottom of the box. Every segment is one width and one pitch from the next (a 1 px gap where there is room for one), so
 +// the bar is the whole pitches that fit, from the left edge. The heights rise in equal steps and end at h: a step of
-+// whole pixels a segment where h has the room for 12 of them (h of 13 or more), else a step of one pixel after each run
-+// of equal length (the first run, at the left, may be shorter), so that no step is uneven at any size
++// whole pixels a segment where h has the room for 12 of them (h of 13 or more); one pixel a segment from 1 px where it
++// has the room for 9 (h of 9 to 12: each segment is higher than the one before it until the full height, where the rest
++// stand level); else a step of one pixel after each run of equal length (the first run, at the left, may be shorter), so
++// that no step is uneven at any size
 +void s_meter_seg_rect(int w, int h, int i, int *x, int *sw, int *sh);
 +// The width of the whole bar in a box w pixels wide: from the first segment's left edge to the last one's right edge
 +int s_meter_bar_width(int w);
 +
  #endif
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
-index ea019ce..8388121 100644
+index 00b0bf7..7dee7fa 100644
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -2139,8 +2139,10 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+@@ -2154,8 +2154,10 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
  		gfx_text(f, x, y, buf, ui_col.fg);
  }
  
@@ -105,7 +111,7 @@ index ea019ce..8388121 100644
  {
  	int seg = 10;
  	int pitch = w / seg;
-@@ -2178,6 +2180,76 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
+@@ -2193,6 +2195,76 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
  	}
  }
  
@@ -182,7 +188,7 @@ index ea019ce..8388121 100644
  // A hardware option the radio still needs from a person (board_hwopt_pending, hal_hwopt.h): what to do, on the home
  // screen and when PTT is refused
  static void hwopt_needed(sbuf_t *b)
-@@ -2912,12 +2984,9 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
+@@ -2927,12 +2999,9 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
  	}
  	if (y + L->small->h <= L->hint_y) {
  		int16_t dbm = d->rssi_dbm != 0 ? d->rssi_dbm : v->rssi_dbm;
@@ -198,7 +204,7 @@ index ea019ce..8388121 100644
  
  		y += L->small->h + 2;
  	}
-@@ -3191,11 +3260,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3206,11 +3275,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  				break;
  		}
  #endif
@@ -211,7 +217,7 @@ index ea019ce..8388121 100644
  		if (!two)
  			break;
  #if CONFIG_M17
-@@ -3222,6 +3287,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3237,6 +3302,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  #endif
  		gfx_text(sm, 0, y2, v->monitor ? TR(ACTIVITY_STATE_SQUELCH_OPEN, "Squelch open") :
  			TR(STATE_RECEIVING, "Receiving"), ui_col.rx);
@@ -220,7 +226,7 @@ index ea019ce..8388121 100644
  		break;
  	}
  	case RS_TX: {
-@@ -3640,12 +3707,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -3655,12 +3722,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
  	sb_str(&b, " 12.5k");
  	y = call_line(L->small, y, buf, ui_col.dim) + 2;
  	if (rx && y + L->small->h <= L->hint_y) {
@@ -234,7 +240,7 @@ index ea019ce..8388121 100644
  		y += L->small->h + 2;
  		if (v->ysf.dest[0]) {
  			sb_init(&b, buf, sizeof buf);
-@@ -4108,7 +4170,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -4123,7 +4185,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
      else sb_str(&b, "S0");
      int tw = gfx_text_width(sm, buf);
      gfx_text(sm, w - tw, y, buf, ui_col.fg);
@@ -243,7 +249,7 @@ index ea019ce..8388121 100644
      y += sm->h + 3;
      sb_init(&b, buf, sizeof buf); sb_str(&b, mode_word(v)); sb_str(&b, "  ");
      if (v->am || v->ch.rx_only) sb_str(&b, "RX only");
-@@ -4752,7 +4814,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
+@@ -4767,7 +4829,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
  				sb_str(&b, TR(DUAL_STATE_MUTED, ", muted"));
  			int x = gfx_text(sm, 0, y, buf, ui_col.rx) + sm->w;
  			if (w - x >= 4 * sm->w)
@@ -252,7 +258,7 @@ index ea019ce..8388121 100644
  			y += sm->h;
  			lines--;
  		}
-@@ -4925,7 +4987,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
+@@ -4940,7 +5002,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
      right = gfx_text_width(sm, buf);
      int my = end - sm->h;
      gfx_text(sm, w - right, my, buf, ui_col.dim);
@@ -262,15 +268,15 @@ index ea019ce..8388121 100644
  #endif
  
 diff --git a/docs/spec/ui.md b/docs/spec/ui.md
-index ef817d6..d9f26aa 100644
+index d5d520f..44e54fb 100644
 --- a/docs/spec/ui.md
 +++ b/docs/spec/ui.md
-@@ -182,6 +182,18 @@ one point per 100 ms while the graph is visible and leaves gaps during TX, recei
+@@ -189,6 +189,18 @@ one point per 100 ms while the graph is visible and leaves gaps during TX, recei
  A retune to another frequency clears the trace. The graph uses a fixed −150 to −30 dBm range or an automatic range
  based on the visible history. The backlight uses its active brightness while the graph is visible.
  
 +**S meter.** While a signal is received, Home, the YSF screen, the data-call screen and dual watch show it as an S meter:
-+a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`), one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
++a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`): one pixel higher for each segment from a bar 9 px tall (the rest level at the full height), whole pixels from 20 px, one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
 +and +40 (the warning color), drawn only as far as the signal reaches (the bar grows from the left with it, and no empty
 +segment shows) over a thin dim line the width of the whole bar, which shows how far it can grow (a bar 7 px or more tall has it; the DMR call screen on a display of
 +200x300 or more draws its separator right under the row and leaves the line out), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
@@ -310,10 +316,10 @@ index 9168151..9f67c2e 100644
  	./radioCoreTestMonitor
 diff --git a/tests/host/smeterTest.c b/tests/host/smeterTest.c
 new file mode 100644
-index 0000000..b7dff18
+index 0000000..8bd2a62
 --- /dev/null
 +++ b/tests/host/smeterTest.c
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The RadioFoundry Authors
 +// Copyright (c) 2026 lyra XE1POC (changes)
@@ -440,6 +446,20 @@ index 0000000..b7dff18
 +		int bw = s_meter_bar_width(w);
 +		CHECK(bw == x + sw && bw <= w && bw >= S_METER_SEGS, "w=%d: the bar is %d wide, its last segment ends at %d", w, bw, x + sw);
 +		CHECK(s_meter_bar_width(w) == bw, "w=%d: the width does not depend on the height", w);
++	}
++	// From 9 px of height every segment is one pixel higher than the one before it, until the full height; the rest stand
++	// level. At 13 px or more every one of the 13 is a pixel higher (the first at h - 12)
++	for (int h = S_METER_RAMP_MIN_H; h <= 19; h++) {
++		for (int i = 0; i < S_METER_SEGS; i++) {
++			int x, sw, sh, want = i + 1 + (h > 13 ? h - 13 : 0);
++			s_meter_seg_rect(200, h, i, &x, &sw, &sh);
++			CHECK(sh == (want < h ? want : h), "h=%d segment %d is %d px, not %d", h, i, sh, want < h ? want : h);
++			if (i > 0) {
++				int x0, sw0, sh0;
++				s_meter_seg_rect(200, h, i - 1, &x0, &sw0, &sh0);
++				CHECK(sh == sh0 + 1 || (sh == h && sh0 == h), "h=%d: segment %d rises one pixel or is at the top", h, i);
++			}
++		}
 +	}
 +	// A bar drawn into a box of any height has the same width
 +	for (int h = 1; h <= 40; h++) {
