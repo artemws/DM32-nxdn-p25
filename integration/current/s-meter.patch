@@ -34,16 +34,14 @@ index c07f973..bd4b272 100644
 +	*x = i * pitch;
 +	*sw = pitch > 2 ? pitch - 1 : pitch;
 +
-+	int low = h * 2 / 5 > 1 ? h * 2 / 5 : 1;	// the first segment's height, as nearly as the steps allow
++	int low = h * 2 / 5 > 1 ? h * 2 / 5 : 1;
 +	int rise = h - low, steps = S_METER_SEGS - 1;
 +	int sg = h;
 +	if (rise >= steps)
 +		sg = h - (rise / steps) * (steps - i);
 +	else if (h > steps)
-+		sg = h - (steps - i);	// one pixel a segment, the first as low as it takes
++		sg = h - (steps - i);
 +	else if (rise > 0)
-+		// All thirteen segments rise (green and the four above S9): equal runs of the same height,
-+		// then a one-pixel step. Dual watch and other short rows stay a rising bar instead of a flat top
 +		sg = h - (steps - i) / ((steps + rise - 1) / rise);
 +	*sh = sg < 1 ? 1 : sg;
 +}
@@ -73,23 +71,13 @@ index 6f662a2..4cc7221 100644
 +#define S_METER_S1_DBM (-141)
 +#define S_METER_S9_DBM (-93)
 +#define S_METER_OVER_MAX 60
-+#define S_METER_S_SEGS 9	// the bar has one segment for each of S1..S9
-+#define S_METER_OVER_SEGS 4	// and one each for S9+10, +20, +30, +40
++#define S_METER_S_SEGS 9
++#define S_METER_OVER_SEGS 4
 +#define S_METER_SEGS (S_METER_S_SEGS + S_METER_OVER_SEGS)
-+// Kept for callers/tests that named the old 9 px threshold; the bar now ramps all segments at every height
 +#define S_METER_RAMP_MIN_H 9
-+// The reading as it is said: "S0" under S1, "S7", "S9", "S9+20"
 +void sb_s_reading(sbuf_t *b, int dbm);
-+// The level in dBm at which bar segment i (0..S_METER_SEGS-1) lights
 +int s_meter_seg_dbm(int i);
-+// Where segment i of the bar sits in a box of w by h pixels: its left edge and width, and its height, standing on the
-+// bottom of the box. Every segment is one width and one pitch from the next (a 1 px gap where there is room for one), so
-+// the bar is the whole pitches that fit, from the left edge. The heights rise in equal steps and end at h: a step of
-+// whole pixels a segment where h has the room for 12 of them (h of 13 or more); else a step of one pixel after each run
-+// of equal length (the first run, at the left, may be shorter), so that every segment — the nine S points and the four
-+// above S9 — takes part in the rise at any size, including the short rows of dual watch
 +void s_meter_seg_rect(int w, int h, int i, int *x, int *sw, int *sh);
-+// The width of the whole bar in a box w pixels wide: from the first segment's left edge to the last one's right edge
 +int s_meter_bar_width(int w);
 +
  #endif
@@ -120,7 +108,7 @@ index 00b0bf7..7dee7fa 100644
 +// it). A screen that draws a separator right under the row leaves the baseline out
 +static void draw_s_bar(int x, int y, int w, int h, int16_t dbm, bool baseline)
 +{
-+	int bar_h = baseline && h >= 7 ? h - 2 : h;	// the line takes the last pixel row and leaves one clear above it
++	int bar_h = baseline && h >= 7 ? h - 2 : h;
 +	if (bar_h < h)
 +		gfx_fill(x, y + h - 1, s_meter_bar_width(w), 1, ui_col.dim);
 +	for (int i = 0; i < S_METER_SEGS && dbm >= s_meter_seg_dbm(i); i++) {
@@ -204,7 +192,6 @@ index 00b0bf7..7dee7fa 100644
 -		int tw = gfx_text_width(L->small, buf);
 -		gfx_text(L->small, w - tw, y, buf, ui_col.fg);
 -		draw_meter(0, y + L->small->h / 4, w - tw - L->small->w, L->small->h / 2, dbm);
-+		// The separator that follows the row on a large display is the line under the bar: no second one
 +		bool separator = w >= 200 && gfx_height() >= 300 && y + L->small->h + 2 + 2 + L->small->h <= L->hint_y;
 +		draw_signal_row(L->small, y, w, dbm, true, !separator);
  
@@ -312,11 +299,14 @@ index 9168151..9f67c2e 100644
  TESTS += gfxSplashTest
  gfxSplashTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
  	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DGFX_MAX_ROWS=320 -DCONFIG_NET_WEBCTL=1 -DCONFIG_SPLASH_IMAGE=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c -lz
-@@ -2058,3 +2063,4 @@
+@@ -2058,6 +2063,7 @@ run-digital-extras: p25EngineTestDes ambeVoiceReplayTest gfxSplashTest radioCore
+                     radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioFeaturesReplayTest uiFlowTestReplay
  	./p25EngineTestDes
  	./ambeVoiceReplayTest
 +	./smeterTest
  	./gfxSplashTest
+ 	./radioCoreTestAirInterop
+ 	./radioCoreTestMonitor
 diff --git a/tests/host/smeterTest.c b/tests/host/smeterTest.c
 new file mode 100644
 index 0000000..4048801
@@ -333,7 +323,7 @@ index 0000000..4048801
 +#include "board.h"
 +#include "ui/fmt.h"
 +
-+const board_t board = { 0 };	// the UI sources the test links with look at the board
++const board_t board = { 0 };
 +
 +static int failures, checks;
 +#define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -354,7 +344,6 @@ index 0000000..4048801
 +
 +int main(void)
 +{
-+	// The points: the lowest level of each is the multiple of 6 dB from S1
 +	check_reading(-160, "S0");
 +	check_reading(-142, "S0");
 +	check_reading(-141, "S1");
@@ -368,7 +357,6 @@ index 0000000..4048801
 +	check_reading(-95, "S8");
 +	check_reading(-94, "S8");
 +	check_reading(-93, "S9");
-+	// Above S9 in steps of 10 dB, up to S9+60
 +	check_reading(-90, "S9");
 +	check_reading(-84, "S9");
 +	check_reading(-83, "S9+10");
@@ -379,12 +367,9 @@ index 0000000..4048801
 +	check_reading(-33, "S9+60");
 +	check_reading(-20, "S9+60");
 +	check_reading(0, "S9+60");
-+	// No reading is longer than "S9+60": the row reserves that much room for it
 +	for (int dbm = -170; dbm <= 10; dbm++)
 +		CHECK(strlen(reading(dbm)) <= 5, "\"%s\" is at most 5 characters", reading(dbm));
 +
-+	// The bar's segments: S1..S9 each 6 dB apart from -141 dBm, then four of 10 dB from S9+10; every one lights where
-+	// the reading reaches that point
 +	CHECK(S_METER_SEGS == 13 && S_METER_S_SEGS == 9 && S_METER_OVER_SEGS == 4, "thirteen segments");
 +	CHECK(s_meter_seg_dbm(0) == -141 && s_meter_seg_dbm(8) == -93, "S1 and S9 are the first and the ninth");
 +	CHECK(s_meter_seg_dbm(9) == -83 && s_meter_seg_dbm(12) == -53, "S9+10 .. S9+40 follow");
@@ -401,8 +386,6 @@ index 0000000..4048801
 +		check_reading(s_meter_seg_dbm(i), want);
 +	}
 +
-+	// The bar's geometry at every size a display can give it: one width and one pitch for every segment, heights that rise
-+	// in even steps and end at the box's height, and nothing outside the box
 +	for (int w = 13; w <= 320; w++) {
 +		for (int h = 1; h <= 40; h++) {
 +			int x0, sw0, sh0, x1, sw1, sh1, prev_h = 0, run = 0, first_run = -1, full_run = -1, step = -1;
@@ -442,7 +425,6 @@ index 0000000..4048801
 +		}
 +	}
 +
-+	// The width of the whole bar: the whole pitches that fit, inside the box, as wide as the last segment's right edge
 +	for (int w = 13; w <= 320; w++) {
 +		int x, sw, sh;
 +		s_meter_seg_rect(w, 8, S_METER_SEGS - 1, &x, &sw, &sh);
@@ -450,8 +432,6 @@ index 0000000..4048801
 +		CHECK(bw == x + sw && bw <= w && bw >= S_METER_SEGS, "w=%d: the bar is %d wide, its last segment ends at %d", w, bw, x + sw);
 +		CHECK(s_meter_bar_width(w) == bw, "w=%d: the width does not depend on the height", w);
 +	}
-+	// From 13 px all thirteen rise one pixel each (the first at h - 12). Below that, every segment still takes part
-+	// in the rise (equal runs, then a one-pixel step), including the four above S9 — dual watch short rows stay a ramp
 +	for (int h = 1; h <= 19; h++) {
 +		int prev = 0;
 +		for (int i = 0; i < S_METER_SEGS; i++) {
@@ -471,7 +451,6 @@ index 0000000..4048801
 +		}
 +		CHECK(prev == h, "h=%d: the last segment reaches the full height", h);
 +	}
-+	// A bar drawn into a box of any height has the same width
 +	for (int h = 1; h <= 40; h++) {
 +		int x, sw, sh, x8, sw8, sh8;
 +		s_meter_seg_rect(200, h, S_METER_SEGS - 1, &x, &sw, &sh);
