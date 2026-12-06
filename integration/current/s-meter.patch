@@ -1,5 +1,5 @@
 diff --git a/core/ui/fmt.c b/core/ui/fmt.c
-index c07f973..8d35d3a 100644
+index c07f973..bd4b272 100644
 --- a/core/ui/fmt.c
 +++ b/core/ui/fmt.c
 @@ -231,3 +231,56 @@ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
@@ -41,8 +41,8 @@ index c07f973..8d35d3a 100644
 +		sg = h - (rise / steps) * (steps - i);
 +	else if (h > steps)
 +		sg = h - (steps - i);	// one pixel a segment, the first as low as it takes
-+	else if (h >= S_METER_RAMP_MIN_H)
-+		sg = i + 1 < h ? i + 1 : h;	// one pixel a segment from 1 px, level at the full height once it is reached
++	else if (h >= S_METER_RAMP_MIN_H)	// the nine S segments rise one pixel each and end a pixel under the top, which all four above S9 stand at
++		sg = i >= S_METER_S_SEGS ? h : (h > S_METER_S_SEGS ? h - S_METER_S_SEGS : 1) + i;
 +	else if (rise > 0)
 +		sg = h - (steps - i) / ((steps + rise - 1) / rise);
 +	*sh = sg < 1 ? 1 : sg;
@@ -60,7 +60,7 @@ index c07f973..8d35d3a 100644
 +	return i < S_METER_S_SEGS ? S_METER_S1_DBM + 6 * i : S_METER_S9_DBM + 10 * (i - S_METER_S_SEGS + 1);
 +}
 diff --git a/core/ui/fmt.h b/core/ui/fmt.h
-index 6f662a2..a642e7c 100644
+index 6f662a2..4cc7221 100644
 --- a/core/ui/fmt.h
 +++ b/core/ui/fmt.h
 @@ -45,4 +45,30 @@ void sb_compass(sbuf_t *b, uint16_t bearing);
@@ -85,10 +85,10 @@ index 6f662a2..a642e7c 100644
 +// Where segment i of the bar sits in a box of w by h pixels: its left edge and width, and its height, standing on the
 +// bottom of the box. Every segment is one width and one pitch from the next (a 1 px gap where there is room for one), so
 +// the bar is the whole pitches that fit, from the left edge. The heights rise in equal steps and end at h: a step of
-+// whole pixels a segment where h has the room for 12 of them (h of 13 or more); one pixel a segment from 1 px where it
-+// has the room for 9 (h of 9 to 12: each segment is higher than the one before it until the full height, where the rest
-+// stand level); else a step of one pixel after each run of equal length (the first run, at the left, may be shorter), so
-+// that no step is uneven at any size
++// whole pixels a segment where h has the room for 12 of them (h of 13 or more); where it has the room for 9 (h of 9 to
++// 12) the nine S segments rise one pixel each, ending a pixel under the top (at the top for h of 9), and the four above
++// S9 all stand at the full height; else a step of one pixel after each run of equal length (the first run, at the
++// left, may be shorter), so that no step is uneven at any size
 +void s_meter_seg_rect(int w, int h, int i, int *x, int *sw, int *sh);
 +// The width of the whole bar in a box w pixels wide: from the first segment's left edge to the last one's right edge
 +int s_meter_bar_width(int w);
@@ -268,7 +268,7 @@ index 00b0bf7..7dee7fa 100644
  #endif
  
 diff --git a/docs/spec/ui.md b/docs/spec/ui.md
-index d5d520f..44e54fb 100644
+index d5d520f..68bae99 100644
 --- a/docs/spec/ui.md
 +++ b/docs/spec/ui.md
 @@ -189,6 +189,18 @@ one point per 100 ms while the graph is visible and leaves gaps during TX, recei
@@ -276,7 +276,7 @@ index d5d520f..44e54fb 100644
  based on the visible history. The backlight uses its active brightness while the graph is visible.
  
 +**S meter.** While a signal is received, Home, the YSF screen, the data-call screen and dual watch show it as an S meter:
-+a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`): one pixel higher for each segment from a bar 9 px tall (the rest level at the full height), whole pixels from 20 px, one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
++a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`): from a bar 9 px tall the nine S segments rise one pixel each and the four above S9 all stand at the full height, from 13 px all thirteen rise one pixel each, and from 20 px by whole pixels, one for each point S1 to S9 (green) and one for each of S9+10, +20, +30
 +and +40 (the warning color), drawn only as far as the signal reaches (the bar grows from the left with it, and no empty
 +segment shows) over a thin dim line the width of the whole bar, which shows how far it can grow (a bar 7 px or more tall has it; the DMR call screen on a display of
 +200x300 or more draws its separator right under the row and leaves the line out), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
@@ -316,10 +316,10 @@ index 9168151..9f67c2e 100644
  	./radioCoreTestMonitor
 diff --git a/tests/host/smeterTest.c b/tests/host/smeterTest.c
 new file mode 100644
-index 0000000..8bd2a62
+index 0000000..4048801
 --- /dev/null
 +++ b/tests/host/smeterTest.c
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The RadioFoundry Authors
 +// Copyright (c) 2026 lyra XE1POC (changes)
@@ -447,18 +447,23 @@ index 0000000..8bd2a62
 +		CHECK(bw == x + sw && bw <= w && bw >= S_METER_SEGS, "w=%d: the bar is %d wide, its last segment ends at %d", w, bw, x + sw);
 +		CHECK(s_meter_bar_width(w) == bw, "w=%d: the width does not depend on the height", w);
 +	}
-+	// From 9 px of height every segment is one pixel higher than the one before it, until the full height; the rest stand
-+	// level. At 13 px or more every one of the 13 is a pixel higher (the first at h - 12)
++	// From 9 px of height: the nine S segments rise one pixel each and the four above S9 all stand at the full height
++	// (h of 9 to 12), and from 13 px all thirteen rise one pixel each (the first at h - 12)
 +	for (int h = S_METER_RAMP_MIN_H; h <= 19; h++) {
++		int prev = 0;
 +		for (int i = 0; i < S_METER_SEGS; i++) {
-+			int x, sw, sh, want = i + 1 + (h > 13 ? h - 13 : 0);
++			int x, sw, sh, want;
++			if (h >= S_METER_SEGS)
++				want = i + 1 + (h - S_METER_SEGS);
++			else
++				want = i >= S_METER_S_SEGS ? h : (h > S_METER_S_SEGS ? h - S_METER_S_SEGS : 1) + i;
 +			s_meter_seg_rect(200, h, i, &x, &sw, &sh);
-+			CHECK(sh == (want < h ? want : h), "h=%d segment %d is %d px, not %d", h, i, sh, want < h ? want : h);
-+			if (i > 0) {
-+				int x0, sw0, sh0;
-+				s_meter_seg_rect(200, h, i - 1, &x0, &sw0, &sh0);
-+				CHECK(sh == sh0 + 1 || (sh == h && sh0 == h), "h=%d: segment %d rises one pixel or is at the top", h, i);
-+			}
++			CHECK(sh == want, "h=%d segment %d is %d px, not %d", h, i, sh, want);
++			if (i > 0 && i < S_METER_S_SEGS)
++				CHECK(sh == prev + 1, "h=%d: S segment %d is one pixel higher than the one before it", h, i);
++			if (i >= S_METER_S_SEGS && h < S_METER_SEGS)
++				CHECK(sh == h, "h=%d: segment %d above S9 stands at the full height", h, i);
++			prev = sh;
 +		}
 +	}
 +	// A bar drawn into a box of any height has the same width
