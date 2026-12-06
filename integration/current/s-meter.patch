@@ -312,7 +312,7 @@ index 9168151..9f67c2e 100644
  TESTS += gfxSplashTest
  gfxSplashTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
  	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DGFX_MAX_ROWS=320 -DCONFIG_NET_WEBCTL=1 -DCONFIG_SPLASH_IMAGE=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c -lz
-@@ -2058,4 +2063,5 @@
+@@ -2058,3 +2063,4 @@
  	./p25EngineTestDes
  	./ambeVoiceReplayTest
 +	./smeterTest
