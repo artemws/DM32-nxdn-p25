@@ -357,7 +357,7 @@ def prepare(tree, dstar=False):
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-eq.patch', cwd=tree)
 	# Receive screens: an S meter that grows with the signal (S1-S9, S9+10..+40), the reading in S points beside the dBm; Classic style keeps its ladder
-	run('git', 'apply', '--binary', PATCH_DIR / 's-meter.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C0', PATCH_DIR / 's-meter.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C0', PATCH_DIR / 'ysf-hotspot-channel.patch', cwd=tree)
 	# Privacy editor contributed on DM-32 issue 262.
 	run('git', 'apply', '--binary', PATCH_DIR / 'channel-privacy-keys.patch', cwd=tree)
