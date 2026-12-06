@@ -110,7 +110,7 @@ index 00b0bf7..7dee7fa 100644
  {
  	int seg = 10;
  	int pitch = w / seg;
-@@ -2193,6 +2195,76 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
+@@ -2193,6 +2195,83 @@ static void draw_meter(int x, int y, int w, int h, int16_t dbm)
  	}
  }
  
@@ -130,14 +130,21 @@ index 00b0bf7..7dee7fa 100644
 +	}
 +}
 +
-+// The meter in a row of height rowh at y: the S bar, or the Factory style's ladder
++// The meter in a row of height rowh at y: the S bar, or the Factory style's ladder.
++// A smooth one-pixel-per-segment ramp needs bar_h >= S_METER_SEGS (13). Dual-watch rows are only
++// one small-font line tall, so use the whole row there and drop the baseline when keeping it would
++// force flat runs; taller activity rows keep the shorter, centred bar and the dim baseline.
 +static void draw_meter(int x, int y, int w, int rowh, int16_t dbm, bool baseline)
 +{
 +	if (factory_ui_enabled()) {
 +		draw_meter_factory(x, y + rowh / 4, w, rowh / 2, dbm);
 +		return;
 +	}
-+	int bh = rowh * 3 / 4;
++	int bh = rowh;
++	if (rowh >= S_METER_SEGS + 4)
++		bh = rowh * 3 / 4;
++	if (!(baseline && bh >= S_METER_SEGS + 2))
++		baseline = false;
 +	draw_s_bar(x, y + (rowh - bh) / 2, w, bh, dbm, baseline);
 +}
 +
@@ -187,7 +194,7 @@ index 00b0bf7..7dee7fa 100644
  // A hardware option the radio still needs from a person (board_hwopt_pending, hal_hwopt.h): what to do, on the home
  // screen and when PTT is refused
  static void hwopt_needed(sbuf_t *b)
-@@ -2927,12 +2999,9 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
+@@ -2927,12 +3006,9 @@ static void draw_dmr_call(const radio_view_t *v, const ui_state_t *s)
  	}
  	if (y + L->small->h <= L->hint_y) {
  		int16_t dbm = d->rssi_dbm != 0 ? d->rssi_dbm : v->rssi_dbm;
@@ -203,7 +210,7 @@ index 00b0bf7..7dee7fa 100644
  
  		y += L->small->h + 2;
  	}
-@@ -3206,11 +3275,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3206,11 +3282,7 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  				break;
  		}
  #endif
@@ -216,7 +223,7 @@ index 00b0bf7..7dee7fa 100644
  		if (!two)
  			break;
  #if CONFIG_M17
-@@ -3237,6 +3302,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+@@ -3237,6 +3309,8 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
  #endif
  		gfx_text(sm, 0, y2, v->monitor ? TR(ACTIVITY_STATE_SQUELCH_OPEN, "Squelch open") :
  			TR(STATE_RECEIVING, "Receiving"), ui_col.rx);
@@ -225,7 +232,7 @@ index 00b0bf7..7dee7fa 100644
  		break;
  	}
  	case RS_TX: {
-@@ -3655,12 +3722,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -3655,12 +3729,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
  	sb_str(&b, " 12.5k");
  	y = call_line(L->small, y, buf, ui_col.dim) + 2;
  	if (rx && y + L->small->h <= L->hint_y) {
@@ -239,7 +246,7 @@ index 00b0bf7..7dee7fa 100644
  		y += L->small->h + 2;
  		if (v->ysf.dest[0]) {
  			sb_init(&b, buf, sizeof buf);
-@@ -4123,7 +4185,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
+@@ -4123,7 +4192,7 @@ static bool classic_air_portrait(const radio_view_t *v, const ui_state_t *s)
      else sb_str(&b, "S0");
      int tw = gfx_text_width(sm, buf);
      gfx_text(sm, w - tw, y, buf, ui_col.fg);
@@ -248,16 +255,16 @@ index 00b0bf7..7dee7fa 100644
      y += sm->h + 3;
      sb_init(&b, buf, sizeof buf); sb_str(&b, mode_word(v)); sb_str(&b, "  ");
      if (v->am || v->ch.rx_only) sb_str(&b, "RX only");
-@@ -4767,7 +4829,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
+@@ -4767,7 +4836,7 @@ static void dual_activity(const radio_view_t *v, const ui_state_t *s, int y, int
  				sb_str(&b, TR(DUAL_STATE_MUTED, ", muted"));
  			int x = gfx_text(sm, 0, y, buf, ui_col.rx) + sm->w;
  			if (w - x >= 4 * sm->w)
 -				draw_meter(x, y + sm->h / 4, w - x, sm->h / 2, d->pane[i].rssi_dbm);
-+				draw_meter(x, y, w - x, sm->h, d->pane[i].rssi_dbm, true);
++				draw_meter(x, y, w - x, sm->h, d->pane[i].rssi_dbm, false);
  			y += sm->h;
  			lines--;
  		}
-@@ -4940,7 +5002,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
+@@ -4940,7 +5009,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
      right = gfx_text_width(sm, buf);
      int my = end - sm->h;
      gfx_text(sm, w - right, my, buf, ui_col.dim);
