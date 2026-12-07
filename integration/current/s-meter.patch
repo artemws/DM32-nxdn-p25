@@ -67,11 +67,11 @@ index 6f662a2..123db73 100644
  // A distance and a compass point: "850 m NE", "12.3 km S", "240 km W"
  void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing);
  
-+// S meter, as the IARU Region 1 recommends for 30 MHz and up: S9 is -93 dBm, every point below it is 6 dB (S1 -141 dBm),
-+// and above S9 the reading goes up in 10 dB steps, to S9+60. The radio's RSSI is only as exact as the receiver's
-+// calibration, so the points are as good as that
-+#define S_METER_S1_DBM (-141)
-+#define S_METER_S9_DBM (-93)
++// S meter on the OpenDMR scale: S9 is -73 dBm, every point below it is 6 dB (S1 -121 dBm), and above S9 the reading
++// goes up in 10 dB steps, to S9+60. (IARU Region 1 would put S9 at -93 dBm: 20 dB lower.) The radio's RSSI is only as exact as the
++// receiver's calibration, so the points are as good as that
++#define S_METER_S1_DBM (-121)
++#define S_METER_S9_DBM (-73)
 +#define S_METER_OVER_MAX 60
 +#define S_METER_S_SEGS 9	// the bar has one segment for each of S1..S9
 +#define S_METER_OVER_SEGS 4	// and one each for S9+10, +20, +30, +40
@@ -285,8 +285,8 @@ index d5d520f..59d1789 100644
 +a bar of 13 segments of one width, rising like a signal icon in equal steps at any size (`s_meter_seg_rect`): all thirteen segments take part in the rise (green S1–S9 and the four above S9 in the warning color), from 13 px by one pixel each and from 20 px by whole pixels, one for each point S1 to S9 and one for each of S9+10, +20, +30
 +and +40 (the warning color), drawn only as far as the signal reaches (the bar grows from the left with it, and no empty
 +segment shows) over a thin dim line the width of the whole bar, which shows how far it can grow (a bar 7 px or more tall has it; the DMR call screen on a display of
-+200x300 or more draws its separator right under the row and leaves the line out), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −93 dBm, every point
-+below it is 6 dB (S1 is −141 dBm) and above it the reading goes up in 10 dB steps to S9+60, as the IARU Region 1
++200x300 or more draws its separator right under the row and leaves the line out), and the reading in S points ("S8", "S9+20") in the row's font. S9 is −73 dBm, every point
++below it is 6 dB (S1 is −121 dBm) and above it the reading goes up in 10 dB steps to S9+60, on the OpenDMR scale (20 dB above
 +recommends from 30 MHz up. The dBm follows, small and dim, at the right edge of the row on a one-row Activity region,
 +or on the "Receiving" line below it on a two-row one; a display too narrow for it shows the points alone. The points are
 +only as exact as the receiver's RSSI calibration. The reading has the room of the widest one ("S9+60"), so the bar does not
@@ -329,7 +329,7 @@ index 0000000..8b0f4c2
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The RadioFoundry Authors
 +// Copyright (c) 2026 lyra XE1POC (changes)
-+// The S meter's reading and segment levels (core/ui/fmt.c): S9 is -93 dBm, 6 dB a point below it, 10 dB steps above.
++// The S meter's reading and segment levels (core/ui/fmt.c): S9 is -73 dBm, 6 dB a point below it, 10 dB steps above.
 +#include <stdio.h>
 +#include <string.h>
 +
@@ -358,39 +358,39 @@ index 0000000..8b0f4c2
 +int main(void)
 +{
 +	// The points: the lowest level of each is the multiple of 6 dB from S1
-+	check_reading(-160, "S0");
-+	check_reading(-142, "S0");
-+	check_reading(-141, "S1");
-+	check_reading(-136, "S1");
-+	check_reading(-135, "S2");
-+	check_reading(-123, "S4");
-+	check_reading(-117, "S5");
-+	check_reading(-105, "S7");
-+	check_reading(-100, "S7");
-+	check_reading(-99, "S8");
-+	check_reading(-95, "S8");
-+	check_reading(-94, "S8");
-+	check_reading(-93, "S9");
++	check_reading(-140, "S0");
++	check_reading(-122, "S0");
++	check_reading(-121, "S1");
++	check_reading(-116, "S1");
++	check_reading(-115, "S2");
++	check_reading(-103, "S4");
++	check_reading(-97, "S5");
++	check_reading(-85, "S7");
++	check_reading(-80, "S7");
++	check_reading(-79, "S8");
++	check_reading(-75, "S8");
++	check_reading(-74, "S8");
++	check_reading(-73, "S9");
 +	// Above S9 in steps of 10 dB, up to S9+60
-+	check_reading(-90, "S9");
-+	check_reading(-84, "S9");
-+	check_reading(-83, "S9+10");
-+	check_reading(-74, "S9+10");
-+	check_reading(-73, "S9+20");
-+	check_reading(-55, "S9+30");
-+	check_reading(-53, "S9+40");
-+	check_reading(-33, "S9+60");
-+	check_reading(-20, "S9+60");
++	check_reading(-70, "S9");
++	check_reading(-64, "S9");
++	check_reading(-63, "S9+10");
++	check_reading(-54, "S9+10");
++	check_reading(-53, "S9+20");
++	check_reading(-35, "S9+30");
++	check_reading(-33, "S9+40");
++	check_reading(-13, "S9+60");
 +	check_reading(0, "S9+60");
++	check_reading(20, "S9+60");
 +	// No reading is longer than "S9+60": the row reserves that much room for it
-+	for (int dbm = -170; dbm <= 10; dbm++)
++	for (int dbm = -150; dbm <= 30; dbm++)
 +		CHECK(strlen(reading(dbm)) <= 5, "\"%s\" is at most 5 characters", reading(dbm));
 +
-+	// The bar's segments: S1..S9 each 6 dB apart from -141 dBm, then four of 10 dB from S9+10; every one lights where
++	// The bar's segments: S1..S9 each 6 dB apart from -121 dBm, then four of 10 dB from S9+10; every one lights where
 +	// the reading reaches that point
 +	CHECK(S_METER_SEGS == 13 && S_METER_S_SEGS == 9 && S_METER_OVER_SEGS == 4, "thirteen segments");
-+	CHECK(s_meter_seg_dbm(0) == -141 && s_meter_seg_dbm(8) == -93, "S1 and S9 are the first and the ninth");
-+	CHECK(s_meter_seg_dbm(9) == -83 && s_meter_seg_dbm(12) == -53, "S9+10 .. S9+40 follow");
++	CHECK(s_meter_seg_dbm(0) == -121 && s_meter_seg_dbm(8) == -73, "S1 and S9 are the first and the ninth");
++	CHECK(s_meter_seg_dbm(9) == -63 && s_meter_seg_dbm(12) == -33, "S9+10 .. S9+40 follow");
 +	for (int i = 1; i < S_METER_SEGS; i++)
 +		CHECK(s_meter_seg_dbm(i) > s_meter_seg_dbm(i - 1), "segment %d is above segment %d", i, i - 1);
 +	for (int i = 0; i < S_METER_S_SEGS; i++) {
