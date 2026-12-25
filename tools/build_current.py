@@ -775,7 +775,7 @@ def main():
 		run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-tests.patch', cwd=tree)
 	# The version is this repository's commit, the time its commit time: the patched tree is never committed
 	if args.tetra:
-		patches = ['tetra-rx.patch', 'tetra-es.patch', 'tetra-channels.patch', 'tetra-sim-kv.patch', 'tetra-aach-rm.patch', 'tetra-scan-raster.patch']
+		patches = ['tetra-rx.patch', 'tetra-es.patch', 'tetra-channels.patch', 'tetra-sim-kv.patch', 'tetra-aach-rm.patch', 'tetra-scan-raster.patch', 'tetra-reacquire.patch']
 		if args.tetra_board == 'dm1801pro':
 			patches.append('tetra-dm1801pro.patch')
 		for patch in patches:
