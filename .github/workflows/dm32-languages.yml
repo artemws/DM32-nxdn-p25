@@ -3,7 +3,8 @@ name: DM32 language packs
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    # Verify builder changes before merging. Only main may publish below.
+    branches: ['**']
     paths: ['.github/workflows/dm32-languages.yml']
   workflow_run:
     workflows: [Firmware]
@@ -14,15 +15,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: dm32-language-packs
+  group: dm32-language-packs-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'))
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     outputs:
@@ -131,6 +131,7 @@ jobs:
           cd firmware/languages
           zip -qr ../../dm32-languages.zip dm32
       - name: Attach only the complete language set to its own base release
+        if: github.ref == 'refs/heads/main'
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
@@ -138,6 +139,7 @@ jobs:
           gh release upload "$TAG" dm32-languages.zip --repo "$GITHUB_REPOSITORY" --clobber
       # Firmware's initial notification arrives before this required archive exists.
       - name: Notify the flasher after the verified language pack is available
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.FLASHER_TOKEN }}
         run: |
