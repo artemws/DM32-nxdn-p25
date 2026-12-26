@@ -36,12 +36,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: donttellmeimcute/dm32-web-cps-flasher
-          ref: 647370fd6b90fd5b88326b8fbf0be564c6937b1d
+          # Includes the WIRES-X labels and the current Full and Phase 2 catalogs and fonts.
+          ref: fcaa63d585d0593b120ff83b7d49af5a69075f7c
           path: builder
           sparse-checkout: tools/languages
           persist-credentials: false
-      - name: Add DM32 labels introduced after the pinned language builder
-        run: git -C builder apply "$GITHUB_WORKSPACE/integration/dm32-language-labels.patch"
       - name: Pin the release and all its variants
         id: catalog
         env:
@@ -137,3 +136,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$TAG" dm32-languages.zip --repo "$GITHUB_REPOSITORY" --clobber
+      # Firmware's initial notification arrives before this required archive exists.
+      - name: Notify the flasher after the verified language pack is available
+        env:
+          GH_TOKEN: ${{ secrets.FLASHER_TOKEN }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            gh workflow run sync-firmware.yml --repo donttellmeimcute/dm32-web-cps-flasher ||
+              echo "::warning::Could not notify the flasher. Its scheduled sync will retry."
+          else
+            echo "No FLASHER_TOKEN. The flasher will pick up the release on its next scheduled sync."
+          fi
