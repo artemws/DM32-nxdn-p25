@@ -1,0 +1,211 @@
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 10f24c5..30b6f91 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -1182,6 +1182,10 @@ const hal_radio_t dm32_radio = {
+ 	.volume = NULL,
+ 	.fm_squelch_l1_margin = 3,	// open below raw 42, use two polls to confirm a loss
+ 	.digital_scan_l1_margin_db = 1,
++	// The raw programming-guide RSSI scale, no correction table on this board (the DM-1801 Pro has one).
++	// Reuse the level-1 digital probe line (-113 dBm with the 1 dB margin) to open FM level 1 when the
++	// noise reading alone would miss a weak carrier (gotchas 17.3)
++	.fm_squelch_l1_rssi_dbm = -113,
+ 	.fm_squelch_min_close_polls = 2,	// an isolated FD6818 noise spike must not cut received FM voice
+ #if CONFIG_REF_TRIM
+ 	.ref_trim = ref_trim,
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index d5ffba6..67f6c3e 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1812,6 +1812,16 @@ static uint8_t fm_squelch_open_margin(const radio_sm_t *sm, uint8_t level)
+ 	       board.radio->fm_squelch_l1_margin : 0;
+ }
+ 
++// A level-1 FM opening may also be confirmed by the signal strength alone: the noise reading does not always
++// follow a carrier (gotchas 17.3). Only on boards that opted in with a value: their RSSI is calibrated, or the
++// line was measured on the radio. The view's rssi_dbm is the held reading this poll.
++static bool fm_squelch_rssi_open(const radio_sm_t *sm)
++{
++	return sm->view.ch.mode == RADIO_MODE_FM && sm->view.squelch == 1 && !sm->view.am && !sm->view.bcast &&
++	       !sm->view.vfo && board.radio->fm_squelch_l1_rssi_dbm != 0 &&
++	       sm->view.rssi_dbm > board.radio->fm_squelch_l1_rssi_dbm;
++}
++
+ // Something on the channel by the noise reading, at the squelch level (the default level when the squelch is open)
+ static bool carrier_heard(const radio_sm_t *sm, uint8_t noise)
+ {
+@@ -13320,15 +13330,21 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ 	unsigned open_below = threshold + fm_squelch_open_margin(sm, sq);
+ 	unsigned close_below = threshold + RADIO_SQL_HYST_DB;
+ 	bool listening = bcast_listening(sm);
+-	bool opens = (listening || (sm->view.tone_ok && (sq == 0 || st.noise < open_below))) && !dual_peeking(sm) &&
+-		     !parked(&sm->view.ch) && !sm->view.am_unavailable;
+-	bool holds = !sm->view.am_unavailable && (listening || (sm->view.tone_ok && (sq == 0 || st.noise < close_below)));
+ 	uint8_t close_after = close_polls();
+ 	uint8_t min_close = sm->view.ch.mode == RADIO_MODE_FM && !sm->view.am && !sm->view.bcast ?
+ 		board.radio->fm_squelch_min_close_polls : 0;
++	// A just-closed FM reception reopens on the close hysteresis alone for a short window: the fade that
++	// crossed the opening line, or the noise spike past the board's close minimum, recovers without the
++	// stricter opening threshold. Boards without the close minimum keep the ordinary line: their prompt
++	// single-sample close is the intended behavior. The RX tone still gates it, and squelch 0 is always open.
++	bool reopen = sq != 0 && min_close != 0 && sm->view.state == RS_IDLE && sm->view.last_rx_ms != 0 &&
++		      now_ms - sm->view.last_rx_ms <= RADIO_SQL_REOPEN_MS && st.noise < close_below;
++	bool opens = (listening || (sm->view.tone_ok && (sq == 0 || st.noise < open_below))) && !dual_peeking(sm) &&
++		     !parked(&sm->view.ch) && !sm->view.am_unavailable;
++	bool holds = !sm->view.am_unavailable && (listening || (sm->view.tone_ok && (sq == 0 || st.noise < close_below)));
+ 
+ 	if (sm->view.state == RS_IDLE) {
+-		if (opens) {
++		if (opens || (reopen && sm->view.tone_ok) || fm_squelch_rssi_open(sm)) {
+ 			sm->view.state = RS_RX;
+ 			sm->close_count = 0;
+ #if RADIO_MDC_RX
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index cf190d9..cd773b5 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -63,6 +63,10 @@
+ #define RADIO_SQL_DB_PER_STEP	3
+ #define RADIO_SQL_HYST_DB	3
+ #define RADIO_SQL_CLOSE_POLLS	2
++// After an FM reception closes on a board with fm_squelch_min_close_polls, the close hysteresis alone reopens
++// it for this long: a fade that crossed the opening line, or the noise spike that slipped past the minimum,
++// recovers without meeting the stricter opening threshold. Beyond the window the opening threshold applies again.
++#define RADIO_SQL_REOPEN_MS	1000u
+ // A carrier that goes: the noise jumps far over the line at once, while a fade crosses it by a little. A reading this
+ // far above the close line (open threshold + RADIO_SQL_HYST_DB) closes after one poll, which halves the squelch tail
+ // (radio-features.md 3.5)
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index 8b8f189..aa74780 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -402,6 +402,13 @@ stay the same. Carrier detection for scan and busy-channel lockout uses the adju
+ A board's `fm_squelch_min_close_polls` sets a minimum consecutive failed hold count for ordinary FM, including
+ fast close. Zero keeps the default timing. A value of 2 rejects an isolated noise spike without extending the
+ ordinary two-poll close. A valid holding sample resets the count. AM and broadcast FM do not use this minimum.
++On such a board an FM reception that just closed reopens for `RADIO_SQL_REOPEN_MS` (1 s) on the close hysteresis
++alone: a fade that crossed the opening line, or the noise spike that slipped past the minimum, recovers without
++the stricter opening threshold. Beyond the window, and on boards without the minimum, the opening threshold
++applies. The RX tone still gates the reopening, and squelch 0 is always open anyway. A board's
++`fm_squelch_l1_rssi_dbm` additionally lets FM level 1 open when the signal strength alone confirms a carrier
++(gotchas 17.3: the noise reading does not always follow one); set it only where the RSSI is calibrated or the
++line was measured on the radio.
+ Squelch level 0 (always open) and the APRS hold (`RADIO_SQL_CLOSE_POLLS_APRS`) keep their own timing. On one board
+ (BK4819 receiver) the tail at the speaker went from 55 ms to 15-35 ms in three calls (measured,
+ `test_fm_rx_speaker`); what is left is the poll and the chip's noise reading lag.
+diff --git a/hal/hal_radio.h b/hal/hal_radio.h
+index a3a051b..dd8bb91 100644
+--- a/hal/hal_radio.h
++++ b/hal/hal_radio.h
+@@ -60,6 +60,10 @@ typedef struct {
+ 	// Minimum consecutive failed FM hold samples, including fast close. Zero keeps the core's timing.
+ 	// Applies to ordinary FM only, not AM or broadcast FM.
+ 	uint8_t fm_squelch_min_close_polls;
++	// FM squelch 1 may also open when the signal strength alone is above this dBm value. Zero keeps the
++	// noise reading the only opening evidence. Set it only where the RSSI is calibrated or measured
++	// on the radio (the noise reading does not always follow a carrier, gotchas 17.3)
++	int16_t fm_squelch_l1_rssi_dbm;
+ 	// Optional: during FM TX, send a single audio tone of hz instead of the microphone (1750 Hz burst, roger beep);
+ 	// 0 = the microphone again. False when the board can't (not in FM TX)
+ 	bool (*tx_tone)(uint16_t hz);
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 511336c..5efe1b4 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1524,6 +1524,87 @@ static void test_fm_squelch_level_one_margin(void)
+ 	fake_radio.fm_squelch_l1_margin = 0;
+ }
+ 
++static void test_fm_squelch_reopen_window(void)
++{
++	// A board with the close minimum: a fade that crosses the opening line reopens on the close
++	// hysteresis alone within the window; past the window the opening threshold applies again.
++	fake_radio.fm_squelch_l1_margin = 3;
++	fake_radio.fm_squelch_min_close_polls = 2;
++	setup_codeplug();
++	start();
++	req(RREQ_SQUELCH, 2 - sm.view.squelch);		// level 2: opens below 61, closes at 64
++	rx_signal(50, true);
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_RX && hw.audio);
++	rx_signal(64, true);				// the fade crosses the close line
++	poll_for(2 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	rx_signal(63, true);				// inside the close hysteresis, above the opening line
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_RX && hw.audio);	// reopens without the opening threshold
++	rx_signal(64, true);
++	poll_for(2 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	// Past the window the same reading stays shut
++	poll_for(RADIO_SQL_REOPEN_MS);
++	rx_signal(63, true);
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	// The RX tone still gates the reopening (zone 2's DCS channel)
++	req(RREQ_ZONE, 2);
++	req(RREQ_CH_STEP, 1);				// RX DCS 754
++	req(RREQ_SQUELCH, 2 - sm.view.squelch);
++	rx_signal(50, true);
++	poll_for(RADIO_TONE_ON_POLLS * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_RX && hw.audio);
++	rx_signal(64, true);
++	poll_for(2 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	rx_signal(63, false);				// inside the hysteresis, but the tone is going
++	poll_for(RADIO_TONE_OFF_POLLS * RADIO_POLL_MS);	// the tone debounce closes the reception
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);	// the missing tone gates the reopen window
++	rx_signal(63, true);
++	poll_for(RADIO_TONE_ON_POLLS * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_RX && hw.audio);
++	req(RREQ_ZONE, 1);
++	req(RREQ_CH_STEP, 1);
++	// A board without the close minimum keeps the ordinary prompt close (no reopen window)
++	fake_radio.fm_squelch_min_close_polls = 0;
++	rx_signal(64, true);
++	poll_for(2 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	rx_signal(63, true);
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	fake_radio.fm_squelch_l1_margin = 0;
++}
++
++static void test_fm_squelch_level_one_rssi_open(void)
++{
++	// The DM-32UV's assist: at level 1 the signal strength alone can confirm a carrier the noise
++	// reading missed (gotchas 17.3). Noise alone, or a weak strength, still never opens it.
++	fake_radio.fm_squelch_l1_margin = 3;
++	fake_radio.fm_squelch_l1_rssi_dbm = -113;
++	setup_codeplug();
++	start();
++	req(RREQ_SQUELCH, 1 - sm.view.squelch);
++	rx_signal(200, true);				// noise far above the line
++	hw.st.rssi_dbm = -120;				// ... and nothing on the strength either
++	poll_for(3 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	hw.st.rssi_dbm = -100;				// a weak carrier the noise reading did not follow
++	poll_for(RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_RX && hw.audio);
++	rx_signal(90, true);				// the carrier is gone: the hold line still closes
++	hw.st.rssi_dbm = -125;
++	poll_for(2 * RADIO_POLL_MS);
++	CHECK(sm.view.state == RS_IDLE && !hw.audio);
++	fake_radio.fm_squelch_l1_rssi_dbm = 0;
++	fake_radio.fm_squelch_l1_margin = 0;
++}
++
+ static void test_dm32_fm_squelch(void)
+ {
+ 	static const struct { uint32_t hz; uint8_t level, carrier, fade, idle; } cases[] = {
+@@ -15173,6 +15254,8 @@ int main(int argc, char **argv)
+ 	test_squelch();
+ 	test_monitor_toggle();
+ 	test_fm_squelch_level_one_margin();
++	test_fm_squelch_reopen_window();
++	test_fm_squelch_level_one_rssi_open();
+ 	test_dm32_fm_squelch();
+ 	test_fm_squelch_noise_spikes();
+ 	test_channel_squelch();
